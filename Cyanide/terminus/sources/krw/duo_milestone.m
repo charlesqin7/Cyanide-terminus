@@ -18,6 +18,7 @@
 #import <sys/proc.h>
 #import <sys/sysctl.h>
 #import <sys/ucontext.h>
+#import <time.h>
 #import <unistd.h>
 
 /* Deprecated from the public SDK, but still exported by libSystem on the
@@ -674,9 +675,17 @@ static BOOL RCPreservesKernelMTETags(void) {
 static uint64_t RCPointerForAccess(uint64_t raw) {
     if (!raw) return 0;
     if (RCPreservesKernelMTETags()) {
-        if (RCIsKernelPointer(raw)) return raw;
         uint64_t canonical = RCCanonicalize(raw);
-        return (canonical & ~kDuoTagMask) | (raw & kDuoTagMask);
+        if (!RCIsKernelPointer(canonical)) return 0;
+        // Only wide-VA logical pointers (top nibble 0xf) carry a genuine MTE
+        // tag in bits 59:56. For PAC-signed inputs those bits are auth code;
+        // preserving them there would fabricate a wrong tag.
+        if (((raw >> 60) & 0xfULL) == 0xfULL) {
+            uint64_t tag = (raw >> 56) & 0x0fULL;
+            if (tag != 0x0fULL)
+                return (canonical & ~kDuoTagMask) | (tag << 56);
+        }
+        return canonical;
     }
     /* Always strip the ptrauth/tag bits before the value is used as an
      * address.  The old tag-tolerant RCIsKernelPointer let signed pointers
@@ -7627,6 +7636,77 @@ static kern_return_t RCClearThreadHandlerThroughTask(
     return result;
 }
 
+// Clear the exception action that the TRO dance installed on SpringBoard's
+// target thread. The initial thread_set_exception_ports call may rotate the
+// threads_ro allocation, so re-read the live pointer first and let XNU clear
+// the masks through the same TRO path with a null exception port. The target
+// must still be parked in our exception handler while this runs. On success,
+// the caller can release the receive right and must not quarantine the boot.
+static BOOL RCDuoClearInstalledHandler(
+    uint64_t selfTask, uint64_t targetTask,
+    uint64_t targetThread, uint32_t targetCtid,
+    mach_port_t dummyThreadMach, uint64_t dummyThread, uint64_t dummyTro,
+    exception_mask_t masks, krw_log_block_t logger, NSError **error) {
+    const KRWDuoRemoteCallOffsets *o = &kKRWDuoRemoteCallOffsetsCurrent;
+    NSError *clearError = nil;
+    uint64_t currentTro = 0;
+    BOOL readOK = NO, readEnded = NO;
+    if (!RCReadSessionBegin(&clearError, @"handler clear current tro")) {
+        if (error) *error = clearError;
+        return NO;
+    }
+    readOK = RCReadPointer(targetThread + o->thread_t_tro, &currentTro,
+                           &clearError, @"handler clear current thread_ro");
+    NSError *endError = nil;
+    readEnded = RCReadSessionEnd(&endError, @"handler clear current tro");
+    if (!readOK || !readEnded) {
+        if (error) *error = clearError ?: endError ?: RCError(170,
+            @"handler clear could not read current thread_ro");
+        return NO;
+    }
+    BOOL clearActions = NO, clearDummySafe = YES, clearHelperReleased = NO;
+    BOOL passed = RCSetExceptionPortWithTRODance(
+        selfTask, targetTask, targetThread, currentTro, targetCtid,
+        dummyThreadMach, dummyThread, dummyTro, masks, MACH_PORT_NULL,
+        EXCEPTION_STATE | MACH_EXCEPTION_CODES, ARM_THREAD_STATE64, NULL,
+        &clearActions, &clearDummySafe, &clearHelperReleased,
+        logger, &clearError);
+    if (!passed || !clearDummySafe) {
+        if (error) *error = clearError ?: RCError(171,
+            @"handler clear TRO dance did not complete safely");
+        return NO;
+    }
+    uint64_t finalTro = 0, actions = 0;
+    if (!RCReadSessionBegin(&clearError, @"handler clear verify")) {
+        if (error) *error = clearError;
+        return NO;
+    }
+    readOK = RCReadPointer(targetThread + o->thread_t_tro, &finalTro,
+                           &clearError, @"handler clear final thread_ro") &&
+             RCRead64(finalTro + o->thread_ro_exc_actions, &actions,
+                      &clearError, @"handler clear final exception actions");
+    endError = nil;
+    readEnded = RCReadSessionEnd(&endError, @"handler clear verify");
+    if (!readOK || !readEnded) {
+        if (error) *error = clearError ?: endError ?: RCError(172,
+            @"handler clear could not verify exception actions");
+        return NO;
+    }
+    if (actions != 0) {
+        RCLog(logger,
+              @"RC DUO CLEANUP handler_clear_verify=0 actions=0x%016llx tro=0x%016llx",
+              actions, finalTro);
+        if (error) *error = RCError(173, [NSString stringWithFormat:
+            @"target exception actions remained after clear: 0x%016llx",
+            actions]);
+        return NO;
+    }
+    RCLog(logger,
+          @"RC DUO CLEANUP handler_cleared=1 tro=0x%016llx actions=0x0",
+          finalTro);
+    return YES;
+}
+
 static BOOL RCAcquireTargetTaskPort(
     RCDuoWorkerIO *io, const _Atomic BOOL *expired, pid_t targetPID,
     const char *expectedProcessName, mach_port_t registeredPort,
@@ -10508,18 +10588,6 @@ static BOOL RCDuoGeneralSessionLoop(
         return NO;
     }
 
-    BOOL workerReadSession = NO;
-    if (gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
-        NSError *readSessionError = nil;
-        workerReadSession = RCDuoWorkerIOReadSessionBegin(gRCDuoWorkerIO,
-                                                          &readSessionError);
-        if (!workerReadSession) {
-            RCLog(logger,
-                  @"RC DUO GENERAL_READ_SESSION begun=0 error=%@",
-                  readSessionError.localizedDescription ?: @"unknown");
-        }
-    }
-
     pthread_mutex_lock(&gRCDuoGeneral.mutex);
     gRCDuoGeneral.targetPID = targetPID;
     gRCDuoGeneral.ready = YES;
@@ -10539,6 +10607,14 @@ static BOOL RCDuoGeneralSessionLoop(
           @"RC DUO GENERAL_READY pid=%d gadget=0x%016llx arg=x%u",
           (int)targetPID, gadget, (unsigned)gadgetArg);
 
+    // Keep the worker bulk read session open across a burst of commands,
+    // but close it after a short idle timeout. While it is open the kernel's
+    // global host_statistics64 cache is frozen and redirected; keeping it open
+    // while Cyanide sits idle corrupts system memory reporting (lag, freeze,
+    // panic). Opening and closing it for every single command is too slow:
+    // each begin costs seconds and a tweak sends many commands.
+    BOOL readSessionOpen = NO;
+    const uint64_t kReadSessionIdleNs = UINT64_C(500) * 1000 * 1000;
     for (;;) {
         RCDuoGeneralCommandKind kind = RCDuoGeneralCommandNone;
         char name[256] = {0};
@@ -10550,13 +10626,41 @@ static BOOL RCDuoGeneralSessionLoop(
 
         pthread_mutex_lock(&gRCDuoGeneral.mutex);
         while (!gRCDuoGeneral.commandPending && !gRCDuoGeneral.stop) {
-            pthread_cond_wait(&gRCDuoGeneral.cond, &gRCDuoGeneral.mutex);
+            if (!readSessionOpen) {
+                pthread_cond_wait(&gRCDuoGeneral.cond, &gRCDuoGeneral.mutex);
+                continue;
+            }
+            struct timespec deadline;
+            clock_gettime(CLOCK_REALTIME, &deadline);
+            deadline.tv_nsec += (long)(kReadSessionIdleNs % 1000000000ULL);
+            deadline.tv_sec += (time_t)(kReadSessionIdleNs / 1000000000ULL);
+            if (deadline.tv_nsec >= 1000000000L) {
+                deadline.tv_sec += 1;
+                deadline.tv_nsec -= 1000000000L;
+            }
+            int waitStatus = pthread_cond_timedwait(&gRCDuoGeneral.cond,
+                                                    &gRCDuoGeneral.mutex,
+                                                    &deadline);
+            if (waitStatus == ETIMEDOUT &&
+                !gRCDuoGeneral.commandPending && !gRCDuoGeneral.stop) {
+                break;
+            }
         }
         if (gRCDuoGeneral.stop) {
             gRCDuoGeneral.commandPending = NO;
             pthread_cond_broadcast(&gRCDuoGeneral.cond);
             pthread_mutex_unlock(&gRCDuoGeneral.mutex);
             break;
+        }
+        if (!gRCDuoGeneral.commandPending) {
+            // Idle timeout: close the worker read session so it is not left
+            // open while Cyanide has no active remote-call burst.
+            pthread_mutex_unlock(&gRCDuoGeneral.mutex);
+            if (readSessionOpen && gRCDuoWorkerIO) {
+                RCDuoWorkerIOReadSessionEnd(gRCDuoWorkerIO, NULL);
+                readSessionOpen = NO;
+            }
+            continue;
         }
         kind = gRCDuoGeneral.commandKind;
         memcpy(name, gRCDuoGeneral.name, sizeof(name));
@@ -10568,6 +10672,17 @@ static BOOL RCDuoGeneralSessionLoop(
         gRCDuoGeneral.commandPending = NO;
         gRCDuoGeneral.commandDone = NO;
         pthread_mutex_unlock(&gRCDuoGeneral.mutex);
+
+        if (!readSessionOpen && gRCDuoWorkerIO && gRCDuoWorkerIO->fd >= 0) {
+            NSError *readSessionError = nil;
+            readSessionOpen = RCDuoWorkerIOReadSessionBegin(
+                gRCDuoWorkerIO, &readSessionError);
+            if (!readSessionOpen) {
+                RCLog(logger,
+                      @"RC DUO GENERAL_READ_SESSION begun=0 error=%@",
+                      readSessionError.localizedDescription ?: @"unknown");
+            }
+        }
 
         BOOL ok = NO;
         NSError *commandError = nil;
@@ -10625,8 +10740,9 @@ static BOOL RCDuoGeneralSessionLoop(
         pthread_mutex_unlock(&gRCDuoGeneral.mutex);
     }
 
-    if (workerReadSession) {
+    if (readSessionOpen && gRCDuoWorkerIO) {
         RCDuoWorkerIOReadSessionEnd(gRCDuoWorkerIO, NULL);
+        readSessionOpen = NO;
     }
 
     pthread_mutex_lock(&gRCDuoGeneral.mutex);
@@ -10703,6 +10819,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     BOOL firstExceptionReceived = NO, firstExceptionReplied = NO;
     BOOL returnExceptionReceived = NO, returnExceptionReplied = NO;
     BOOL targetParked = NO;
+    BOOL handlerCleared = NO;
     BOOL postTargetQuiesced = NO;
     BOOL targetNoPtrauthEnabled = NO;
     RCDuoPACSigner pacSigner;
@@ -11302,10 +11419,28 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     if (!RCPrepareCrossProcessExceptionReply(
             targetThread, targetOriginalOptions, @"restore", logger,
             &operationError)) goto cleanup;
+    if (actionsMayBeInstalled) {
+        NSError *clearError = nil;
+        if (RCDuoClearInstalledHandler(
+                selfTask, targetTask, targetThread, targetCtid,
+                dummyThreadMach, dummyThread, dummyTro, masks,
+                logger, &clearError)) {
+            actionsMayBeInstalled = NO;
+            handlerCleared = YES;
+            // The terminal TRO script already quiesced the worker and closed
+            // its socket; no post-resume legacy-carrier drain is needed.
+            postTargetQuiesced = YES;
+        } else {
+            RCLog(logger,
+                  @"RC DUO CLEANUP handler_clear_failed=%@",
+                  clearError.localizedDescription ?: @"unknown");
+        }
+    }
     RCLog(logger,
-          @"RC DUO RESTORE fields=exact state=%@ handler=retained",
+          @"RC DUO RESTORE fields=exact state=%@ handler=%@",
           validReturnTrap ? @"no-ptrauth-first-exception" :
-                            @"second-exception-verbatim");
+                            @"second-exception-verbatim",
+          handlerCleared ? @"cleared" : @"retained");
     if (!RCReplyException(&returnException, &restoreState, &operationError,
                           @"SpringBoard original state")) goto cleanup;
     returnExceptionReplied = YES;
@@ -11332,7 +11467,8 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     // All objects targeted by delayed models (dummy and PAC helpers included)
     // remain alive until this drain completes.  SpringBoard is already running
     // again, so an unload backlog cannot strand its oldest thread.
-    if (!RCQuiesceTransport(180000, logger, &operationError,
+    if (!handlerCleared &&
+        !RCQuiesceTransport(180000, logger, &operationError,
                             @"post-target-resume")) goto cleanup;
     postTargetQuiesced = YES;
 
@@ -11365,11 +11501,11 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     }
     if (remotePID) *remotePID = observedPID;
     RCLog(logger,
-        @"RC DUO PASS function=%@ pid=%d thread=0x%016llx restore=state,fields,task-guard handler=retained replaceable_same_boot=1",
+        @"RC DUO PASS function=%@ pid=%d thread=0x%016llx restore=state,fields,task-guard handler=%@ replaceable_same_boot=1",
         runGeneralSession ? @"general-session" :
         (runMemoryProbe ? @"memory-probe" :
          (runFiveIcon ? @"five-icon" : (runOverlay ? @"remote-call" : @"getpid"))),
-        observedPID, targetThread);
+        observedPID, targetThread, handlerCleared ? @"cleared" : @"retained");
     success = YES;
 
 cleanup:
