@@ -21,6 +21,7 @@ XPACI = (ROOT / "Cyanide/kexploit/xpaci.h").read_text(encoding="utf-8")
 KRW = (ROOT / "Cyanide/kexploit/krw.m").read_text(encoding="utf-8")
 KSAFE = (ROOT / "Cyanide/kexploit/ksafe.m").read_text(encoding="utf-8")
 KUTILS = (ROOT / "Cyanide/kexploit/kutils.m").read_text(encoding="utf-8")
+KRW_HEADER = (ROOT / "Cyanide/kexploit/krw.h").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 # Exact machine/build admission and the matching Terminus profile.
@@ -83,7 +84,7 @@ assert "iPhone 18 Pro (`iPhone19,2`)" in README
 assert "log_user" in SELFTEST
 assert "TerminusDuoLogger(), &error" in SELFTEST
 assert "fprintf(stderr" not in WORKER
-assert "log_user(\n" in WORKER
+assert "RCWorkerLog(\n" in WORKER
 
 # The A20 general session must not rely on a possibly sleeping second thread.
 assert "KRWDuoRemoteCallTarget24A446" in REMOTE_IMPL
@@ -100,5 +101,26 @@ assert "raw & kDuoTagMask" in REMOTE_IMPL
 assert "addr | 0x0f00000000000000ULL" in KRW
 assert "kvaddr |= 0x0f00000000000000ULL" in KSAFE
 assert "value | 0x0f00000000000000ULL" in KUTILS
+assert "norm >> 40" in KRW_HEADER
+assert "kread_ptr(proc + off_proc_p_list_le_next)" in KUTILS
+assert "kread_ptr(proc + off_proc_p_list_le_prev)" in KUTILS
+
+# Session lifecycle: do not hold the global host_statistics cache while idle,
+# close the worker read session after a short idle window, and clear the
+# SpringBoard exception action before returning from a session.
+assert "TerminusBulkSessionBegin" not in BACKEND
+assert "exact read/write route; idle bulk session not opened" in BACKEND
+assert "krw_kread_bulk_session_end();" in BACKEND
+assert "kReadSessionIdleNs" in REMOTE_IMPL
+assert "pthread_cond_timedwait(&gRCDuoGeneral.cond" in REMOTE_IMPL
+assert "RCDuoClearInstalledHandler" in REMOTE_IMPL
+assert "handler_cleared=1" in REMOTE_IMPL
+assert "off_vm_map_header_nentries = 0x28;" in OFFSETS
+
+# High-volume Duo/worker tracing is opt-in through verbose logging.
+assert "TerminusDuoLineIsHighFrequency" in SELFTEST
+assert "log_verbose_enabled()" in SELFTEST
+assert "static void RCWorkerLog" in WORKER
+assert WORKER.count("log_user(") == 1
 
 print("iPhone19,2 / 24A446 support contract: PASS")
