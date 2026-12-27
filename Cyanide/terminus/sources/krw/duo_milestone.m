@@ -661,8 +661,23 @@ static BOOL RCIsKernelPointer(uint64_t value) {
         (value & RCVASign()) != 0;
 }
 
+static BOOL RCPreservesKernelMTETags(void) {
+    // A19/A20 SPTM kernels (iPhone19,2 / 24A446 and iPhone19,4 / 24A94425)
+    // use MTE-tagged kernel pointers. Fluidity keeps those tag bits on the
+    // address passed to kernel reads; xpaci/canonicalization must not collapse
+    // them to 0xfffffe..., or the bulk-session memcpy panics on the tag check.
+    KRWDuoRemoteCallTarget target = KRWDuoRemoteCallCurrentTarget();
+    return target == KRWDuoRemoteCallTarget24A446 ||
+           target == KRWDuoRemoteCallTarget24A94425;
+}
+
 static uint64_t RCPointerForAccess(uint64_t raw) {
     if (!raw) return 0;
+    if (RCPreservesKernelMTETags()) {
+        if (RCIsKernelPointer(raw)) return raw;
+        uint64_t canonical = RCCanonicalize(raw);
+        return (canonical & ~kDuoTagMask) | (raw & kDuoTagMask);
+    }
     /* Always strip the ptrauth/tag bits before the value is used as an
      * address.  The old tag-tolerant RCIsKernelPointer let signed pointers
      * such as 0xf0fffe019eff4580 through unchanged, and the following krw
@@ -691,6 +706,9 @@ static uint64_t RCDecodeSMRPointer(uint64_t raw) {
         value &= ~0x1fULL;
     }
     uint64_t canonical = RCCanonicalize(value);
+    if (RCPreservesKernelMTETags()) {
+        return (canonical & ~kDuoTagMask) | (raw & kDuoTagMask);
+    }
     return canonical;
 }
 

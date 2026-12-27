@@ -17,6 +17,10 @@ REMOTE = (ROOT / "Cyanide/terminus/sources/krw/offsets_24a94425.h").read_text(en
 REMOTE_IMPL = (ROOT / "Cyanide/terminus/sources/krw/duo_milestone.m").read_text(encoding="utf-8")
 WORKER = (ROOT / "Cyanide/terminus/sources/krw/duo_worker_io.m").read_text(encoding="utf-8")
 SELFTEST = (ROOT / "Cyanide/kexploit/terminus_duo_selftest.m").read_text(encoding="utf-8")
+XPACI = (ROOT / "Cyanide/kexploit/xpaci.h").read_text(encoding="utf-8")
+KRW = (ROOT / "Cyanide/kexploit/krw.m").read_text(encoding="utf-8")
+KSAFE = (ROOT / "Cyanide/kexploit/ksafe.m").read_text(encoding="utf-8")
+KUTILS = (ROOT / "Cyanide/kexploit/kutils.m").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 # Exact machine/build admission and the matching Terminus profile.
@@ -86,5 +90,15 @@ assert "KRWDuoRemoteCallTarget24A446" in REMOTE_IMPL
 assert "RC DUO THREAD_SCAN" in REMOTE_IMPL
 assert "thread_machine_cpu_data" in REMOTE_IMPL
 assert "reason=fallback-second-no-on-cpu" in REMOTE_IMPL
+
+# A20 kernel pointers carry MTE logical tags (0xfXfffe...). They must survive
+# canonicalization and range checks, or a bulk-session read panics.
+assert "(a & 0xF0FFFF0000000000ULL) == 0xF0FFFE0000000000ULL" in XPACI
+assert "RCPreservesKernelMTETags" in REMOTE_IMPL
+assert "RCPointerForAccess" in REMOTE_IMPL
+assert "raw & kDuoTagMask" in REMOTE_IMPL
+assert "addr | 0x0f00000000000000ULL" in KRW
+assert "kvaddr |= 0x0f00000000000000ULL" in KSAFE
+assert "value | 0x0f00000000000000ULL" in KUTILS
 
 print("iPhone19,2 / 24A446 support contract: PASS")
