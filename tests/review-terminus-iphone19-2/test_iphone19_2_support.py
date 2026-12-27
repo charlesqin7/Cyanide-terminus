@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Contract for the iPhone 18 Pro (iPhone19,2 / 24A446) iOS 27 target.
 
-The A20 target keeps the iPhone19,4 / 24A94425 arm64e.x1 thread layout, which
-differs from the iPhone18,2 H18 layout at t_tro, ctid, mutex, AST and exception
-fields. Lumping iPhone19,2 into the H18 branch programs offsets that are eight
-bytes low, so this check keeps the two exact targets separate.
+After merging upstream lasting-home-layout, every non-A13 iOS 27 layout is
+derived from the RemoteCall target table for the exact machine/build.  The
+iPhone18 Pro is admitted as its own A20 target and must keep the vendor table's
+thread/task values, the upstream MTE tag restoration, and this fork's Duo
+session/lifecycle and diagnostic-log controls.
 """
 from pathlib import Path
 import re
@@ -44,45 +45,54 @@ assert 'offsets.allproc = UINT64_C(0xfffffe000b7c8840)' in REMOTE
 assert 'offsets.pid_hash_descriptor = UINT64_C(0xfffffe000b87f948)' in REMOTE
 assert 'offsets.platform_task_policy = UINT64_C(0xfffffe0007ee4d88)' in REMOTE
 
-# Cyanide's own kernel offsets must recognize iPhone19,2 and use the SPTM
-# address window before selecting the A20 thread fields.
-assert 'static bool offsets_machine_is_iphone19_2(void)' in OFFSETS
-assert 'strcmp(machine, "iPhone19,2") == 0' in OFFSETS
-start = OFFSETS.index('const bool isIPhone19_2 = offsets_machine_is_iphone19_2();')
-common = OFFSETS[start:OFFSETS.index('if (isIPhone19_2) {', start)]
-a20 = re.search(
-    r'if \(isIPhone19_2\) \{(.*?)\n            \} else \{',
-    OFFSETS,
+# Cyanide's kernel offsets must derive the layout from the exact RemoteCall
+# target table, so the two cannot disagree.  The A20 row is the 24A94425 table
+# with the iPhone19,2-specific globals applied by the target selector.
+assert 'KRWDuoRemoteCallCurrentTarget' in OFFSETS
+assert 'KRWDuoRemoteCallOffsetsForCurrentTarget' in OFFSETS
+assert 'duo->thread_t_tro' in OFFSETS
+assert 'duo->thread_ctid' in OFFSETS
+assert 'duo->thread_mutex_lck_mtx_data' in OFFSETS
+assert 'duo->thread_ast' in OFFSETS
+assert 'duo->proc_name' in OFFSETS
+assert 'duo->task_exc_guard' in OFFSETS
+assert 'if ((duo->allproc >> 40) == 0xFFFFFE)' in OFFSETS
+assert 'VM_MIN_KERNEL_ADDRESS = 0xFFFFFE0000000000ULL;' in OFFSETS
+assert 't1sz_boot = 0x11;' in OFFSETS
+
+# Exact A20 / 24A446 values from the vendored 24A94425 base table.
+a20_table = re.search(
+    r'kKRWDuoRemoteCallOffsets24A94425 = \{(.*?)\n\};',
+    REMOTE,
     re.S,
 ).group(1)
-assert 'VM_MIN_KERNEL_ADDRESS = 0xFFFFFE0000000000ULL;' in common
-assert 't1sz_boot = 0x11;' in common
-assert 'off_thread_machine_cpu_data = 0x1b8;' in common
-assert 'off_proc_p_name = 0x56d;' in common
-assert 'off_task_task_exc_guard = 0x614;' in common
-
-# Exact A20 / 24A446 values from Fluidity's 24A94425 base table.
 for name, value in {
-    "off_thread_t_tro": "0x428",
-    "off_thread_ctid": "0x500",
-    "off_thread_mutex_lck_mtx_data": "0x450",
-    "off_thread_mach_exc_info_code": "0x3d0",
-    "off_thread_mach_exc_info_os_reason": "0x3c8",
-    "off_thread_mach_exc_info_exception_type": "0x3cc",
-    "off_thread_ast": "0x444",
-    "off_thread_task_threads_next": "0x418",
+    "thread_t_tro": "0x428",
+    "thread_ctid": "0x500",
+    "thread_mutex_lck_mtx_data": "0x450",
+    "thread_mach_exc_code": "0x3d0",
+    "thread_mach_exc_os_reason": "0x3c8",
+    "thread_mach_exc_type": "0x3cc",
+    "thread_ast": "0x444",
+    "thread_task_threads": "0x418",
+    "thread_machine_cpu_data": "0x1b8",
+    "proc_name": "0x56d",
+    "task_exc_guard": "0x614",
 }.items():
-    assert f"{name} = {value};" in a20
+    assert f".{name} = {value}," in a20_table
 
-# The H18 values must stay in the iPhone18,2 branch only.
-for value in ("0x420", "0x4f8", "0x448", "0x43c"):
-    assert value not in a20
+# The H18/A19 values must not leak into the A20 table.
+assert ".thread_t_tro = 0x420," not in a20_table
+assert ".thread_ctid = 0x4f8," not in a20_table
+assert ".thread_mutex_lck_mtx_data = 0x448," not in a20_table
+assert ".thread_ast = 0x43c," not in a20_table
 
 assert "iPhone 18 Pro (`iPhone19,2`)" in README
 
 # iPhone19,2 general-session diagnostics must reach the user-visible live log.
 assert "log_user" in SELFTEST
-assert "TerminusDuoLogger(), &error" in SELFTEST
+assert "logger ?: TerminusDuoLogger()" in SELFTEST
+assert "sessionLogger" in SELFTEST
 assert "fprintf(stderr" not in WORKER
 assert "RCWorkerLog(\n" in WORKER
 
@@ -92,20 +102,19 @@ assert "RC DUO THREAD_SCAN" in REMOTE_IMPL
 assert "thread_machine_cpu_data" in REMOTE_IMPL
 assert "reason=fallback-second-no-on-cpu" in REMOTE_IMPL
 
-# A20 kernel pointers carry MTE logical tags (0xfXfffe...). They must survive
-# canonicalization and range checks, or a bulk-session read panics.
-assert "(a & 0xF0FFFF0000000000ULL) == 0xF0FFFE0000000000ULL" in XPACI
-assert "RCPreservesKernelMTETags" in REMOTE_IMPL
-assert "RCPointerForAccess" in REMOTE_IMPL
+# MTE: the upstream fix restores raw bits 59:56 of PAC-signed heap pointers,
+# including task->itk_space (a XNU_PTRAUTH_SIGNED_PTR field).  Range checks
+# normalize the tag nibble, while dereferences keep the restored tag.
+assert "kptr_strip" in XPACI
+assert "kptr_untag_for_range_check" in XPACI
+assert "RCKernelUsesMTE" in REMOTE_IMPL
+assert "RCRestoreMTETag" in REMOTE_IMPL
 assert "raw & kDuoTagMask" in REMOTE_IMPL
-assert "gRCDuoLocalThreadTag" in REMOTE_IMPL
-assert "gRCDuoTargetThreadTag" in REMOTE_IMPL
-assert "&gRCDuoLocalThreadTag" in REMOTE_IMPL
-assert "firstThread = RCRetagThreadPointer(firstThread, &gRCDuoTargetThreadTag)" in REMOTE_IMPL
-assert "candidate = RCRetagThreadPointer(candidate," in REMOTE_IMPL
-assert "addr | 0x0f00000000000000ULL" in KRW
+assert "canonical < 0xfffffe0100000000ULL" in REMOTE_IMPL
+assert "kptr_untag_for_range_check" in KRW
+assert "return kptr_strip(kread64(va));" in KRW
 assert "kvaddr |= 0x0f00000000000000ULL" in KSAFE
-assert "value | 0x0f00000000000000ULL" in KUTILS
+assert "kptr_untag_for_range_check" in KUTILS
 assert "norm >> 40" in KRW_HEADER
 assert "kread_ptr(proc + off_proc_p_list_le_next)" in KUTILS
 assert "kread_ptr(proc + off_proc_p_list_le_prev)" in KUTILS

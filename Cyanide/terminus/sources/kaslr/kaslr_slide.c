@@ -485,6 +485,9 @@ static double kstack_park(int n)
  * squeeze_hold() runs every groom tick and keeps the hold at that edge. */
 #define SQ_CHUNK (16u << 20)
 #define SQ_APP_MARGIN (384ull << 20)
+/* Default headroom; raised per-device in squeeze() for targets that jetsam
+ * early (e.g. iPhone16,1). */
+static size_t sq_app_margin = SQ_APP_MARGIN;
 static void **sq;
 static volatile int sq_n;
 static int sq_cap;
@@ -532,11 +535,22 @@ static size_t squeeze(void)
 	size_t avail = os_proc_available_memory();
 	if (!avail)
 		return 0;
+	/* iPhone16,1 (15 Pro) was jetsammed near 5.4 GiB resident during the
+	 * initial fill (Terminus PR #33); keep more headroom on it. Other
+	 * targets keep the 384 MiB default. */
+	{
+		char machine[32] = {0};
+		size_t mlen = sizeof machine;
+		sq_app_margin = SQ_APP_MARGIN;
+		if (sysctlbyname("hw.machine", machine, &mlen, NULL, 0) == 0 &&
+		    strcmp(machine, "iPhone16,1") == 0)
+			sq_app_margin = 1536ull << 20;
+	}
 	sq_cap = (int)(avail / SQ_CHUNK) + 1;
 	if (!(sq = calloc((size_t)sq_cap, sizeof *sq)))
 		return 0;
 	uint64_t x = 0x243F6A8885A308D3ull ^ (uint64_t)getpid();
-	while (sq_n < sq_cap && os_proc_available_memory() > SQ_APP_MARGIN + SQ_CHUNK) {
+	while (sq_n < sq_cap && os_proc_available_memory() > sq_app_margin + SQ_CHUNK) {
 		uint64_t *p = mmap(NULL, SQ_CHUNK, PROT_READ | PROT_WRITE,
 				   MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p == MAP_FAILED)
@@ -557,12 +571,12 @@ static void squeeze_hold(void)
 	if (!sq)
 		return;
 	size_t avail = os_proc_available_memory();
-	if (avail < SQ_APP_MARGIN / 2 && sq_n > 0) {
+	if (avail < sq_app_margin / 2 && sq_n > 0) {
 		pthread_mutex_lock(&sq_lock);
 		munmap(sq[--sq_n], SQ_CHUNK);
 		sq[sq_n] = NULL;
 		pthread_mutex_unlock(&sq_lock);
-	} else if (avail > SQ_APP_MARGIN + SQ_CHUNK && sq_n < sq_cap) {
+	} else if (avail > sq_app_margin + SQ_CHUNK && sq_n < sq_cap) {
 		uint64_t *p = mmap(NULL, SQ_CHUNK, PROT_READ | PROT_WRITE,
 				   MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p != MAP_FAILED) {

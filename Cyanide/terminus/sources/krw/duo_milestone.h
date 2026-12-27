@@ -8,6 +8,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// True only for exact, statically verified arm64e.x1 layouts.
 FOUNDATION_EXPORT BOOL krw_duo_remotecall_milestone_is_supported(void);
 
+/// Optional SpringBoard PID hint for the RemoteCall target. The target session
+/// validates the PID's kernel p_comm and falls back to the allproc name walk if
+/// the hint is stale, so this only avoids the 81s A13 process-name scan.
+FOUNDATION_EXPORT void krw_duo_set_target_pid_hint(pid_t pid);
+
 /// Layout-correct pointer helpers for the worker-side TRO script.
 FOUNDATION_EXPORT BOOL RCDuoWorkerIsKernelPointer(uint64_t value);
 FOUNDATION_EXPORT uint64_t RCDuoWorkerCanonicalizePointer(uint64_t raw);

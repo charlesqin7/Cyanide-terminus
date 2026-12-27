@@ -625,6 +625,8 @@
 		<string>Bu uygulamaya ait kapsayıcı bulunamadı.</string>
 		<key>Not a regular file.</key>
 		<string>Normal bir dosya değil.</string>
+		<key>Not yet available</key>
+		<string>Henüz kullanılamıyor</string>
 		<key>Not Now</key>
 		<string>Şimdi değil</string>
 		<key>Not Saved</key>
@@ -983,6 +985,8 @@
 		<string>Baş aşağı</string>
 		<key>Use Original</key>
 		<string>Özgünü kullan</string>
+		<key>Use the tweak packages for now</key>
+		<string>Şimdilik tweak paketlerini kullanın</string>
 		<key>Use watchOS Range 99/23/10/6</key>
 		<string>watchOS 99/23/10/6 aralığını kullan</string>
 		<key>Verbose logging</key>

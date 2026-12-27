@@ -23,6 +23,7 @@
 #import "kexploit/offsets.h"
 #import "kexploit/terminus_backend.h"
 #import "kexploit/terminus_duo_selftest.h"
+#import "kexploit/terminus_prober.h"
 #import "kexploit/krw.h"
 #import "tweaks/sbcustomizer.h"
 #import "tweaks/location_services.h"
@@ -1182,12 +1183,20 @@ static BOOL settings_cleanup_entry_has_runtime_state(NSUserDefaults *d,
     return NO;
 }
 
+// Set only for an app-termination path where the persistent Terminus helper is
+// keeping the SpringBoard target session alive. One-shot/durable tweaks
+// (cleanupOnTermination == NO) stay applied across the app close; live-loop
+// tweaks still stop because their app-side loops are going away.
+static volatile int g_settings_preserve_persistent_tweaks = 0;
+
 static BOOL settings_cleanup_entry_should_stop(NSUserDefaults *d,
                                                const SettingsSpringBoardTweakCleanupEntry *entry,
                                                BOOL springboardWillDie)
 {
     if (!entry || !entry->stop) return NO;
     if (!settings_cleanup_entry_has_runtime_state(d, entry)) return NO;
+    if (g_settings_preserve_persistent_tweaks && !entry->cleanupOnTermination)
+        return NO;
 
     BOOL running = entry->isRunning && entry->isRunning();
 
@@ -2999,6 +3008,13 @@ BOOL settings_device_supported(void)
     return ios17to18 || ios26;
 }
 
+// iOS 27 support grows one device/build profile at a time, so an unsupported
+// iOS 27 device may be added later; anything older will not change.
+BOOL settings_unsupported_may_change(void)
+{
+    return settings_compare_system_version(@"27.0") != NSOrderedAscending;
+}
+
 NSString *settings_unsupported_message(void)
 {
     NSString *version = UIDevice.currentDevice.systemVersion ?: @"unknown";
@@ -3006,14 +3022,27 @@ NSString *settings_unsupported_message(void)
     return [NSString stringWithFormat:@"VPhone debug build is bypassing Cyanide's iOS version gate on iOS %@.", version];
 #endif
     if (settings_compare_system_version(@"27.0") != NSOrderedAscending) {
+        // Issue #5: say exactly what was detected and why, so people on an
+        // unlisted model (e.g. iPhone 18 Pro Max) know it is expected.
+        char machine[64] = {0}, build[32] = {0};
+        size_t machineSize = sizeof(machine), buildSize = sizeof(build);
+        if (sysctlbyname("hw.machine", machine, &machineSize, NULL, 0) != 0)
+            strlcpy(machine, "unknown", sizeof(machine));
+        if (sysctlbyname("kern.osversion", build, &buildSize, NULL, 0) != 0)
+            strlcpy(build, "unknown", sizeof(build));
         return [NSString stringWithFormat:
-            @"Not supported yet on iOS %@: this device/build has no validated "
-             "Terminus ANE profile in Cyanide.", version];
+            @"Not supported yet: %s on iOS %@ (%s).\n\n"
+             "On iOS 27, Cyanide only runs on device and build pairs whose "
+             "kernel offsets have been ported and tested. Other models, "
+             "including A14 and newer, need more kernel read/write offsets "
+             "before they can be added.\n\n"
+             "The supported list is at github.com/kolbicz/Cyanide-terminus.",
+            machine, version, build];
     }
     if (is_unsupported_new_device()) {
-        return @"Not supported on this device: Memory Integrity Enforcement "
-                "(iPhone 17 and newer, M5 iPad Pro) blocks the kernel exploit "
-                "this relies on.";
+        return @"Not supported on this device on this iOS version: Memory "
+                "Integrity Enforcement (iPhone 17 and newer, M5 iPad Pro) "
+                "blocks the DarkSword exploit used on iOS 17 to 26.";
     }
     return [NSString stringWithFormat:@"Not supported on iOS %@. Supported: iOS/iPadOS 17.0-18.7.1, 26.0-26.0.1, or a validated Terminus iOS 27 target.", version];
 }
@@ -3393,6 +3422,8 @@ static BOOL settings_ensure_kexploit_recovery_only(void)
     return YES;
 }
 
+static NSString * const kSettingsVerboseLoggingEnabled;
+
 static BOOL settings_ensure_springboard_remote_call_locked(void)
 {
     r_settle_set_mode((int)[[NSUserDefaults standardUserDefaults] integerForKey:kSettingsRemoteSettleMode]);
@@ -3405,7 +3436,22 @@ static BOOL settings_ensure_springboard_remote_call_locked(void)
         if (g_springboard_connect_progress) g_springboard_connect_progress();
         log_user("[SESSION] Opening Duo SpringBoard session...\n");
         NSString *duoError = nil;
-        if (TerminusDuoGeneralSessionStart(&duoError)) {
+        // The Duo general session has its own logger; without passing one through
+        // here its RC DUO lines only go to stderr and never reach live.log. Wire
+        // the Verbose logging toggle to the session logger so channel-opening
+        // diagnostics are visible in the shareable log.
+        const bool verboseDuo = [[NSUserDefaults standardUserDefaults]
+                                 boolForKey:kSettingsVerboseLoggingEnabled];
+        BOOL started = NO;
+        if (verboseDuo) {
+            started = TerminusDuoGeneralSessionStartWithLogger(
+                ^(NSString *line) {
+                    if (line.length) log_user("%s\n", line.UTF8String);
+                }, &duoError);
+        } else {
+            started = TerminusDuoGeneralSessionStart(&duoError);
+        }
+        if (started) {
             g_springboard_rc_ready = 1;
             g_springboard_session_seen = 1;
             g_springboard_sandbox_escaped = 0;
@@ -3522,7 +3568,11 @@ static void settings_destroy_springboard_remote_call_locked_internal_ex(const ch
     if (TerminusDuoRemoteCallSupported()) {
         printf("[SETTINGS] stopping Duo SpringBoard session%s%s\n",
                reason ? ": " : "", reason ?: "");
-        TerminusDuoGeneralSessionStop();
+        if (reason && strstr(reason, "respring")) {
+            TerminusDuoGeneralSessionStopForSpringBoardRestart();
+        } else {
+            TerminusDuoGeneralSessionStop();
+        }
         g_springboard_rc_ready = 0;
         g_springboard_sandbox_escaped = 0;
         if (notifyState)
@@ -3736,6 +3786,10 @@ static void settings_terminal_kexploit_cleanup_sync_internal(const char *reason)
     settings_end_statbar_background_task_async("terminal KRW cleanup");
     settings_wait_live_loops_stopped_for_switch("terminal KRW cleanup");
 
+    const bool terminating = reason &&
+        (strstr(reason, "WillTerminate") != NULL ||
+         strcmp(reason, "SIGTERM") == 0);
+
     @synchronized (settings_rc_lock()) {
         if (g_springboard_rc_ready) {
             // An action that left the channel open (Automation Banners probe,
@@ -3751,11 +3805,34 @@ static void settings_terminal_kexploit_cleanup_sync_internal(const char *reason)
                 printf("[SETTINGS] terminal cleanup: KRW idle-detached with the SpringBoard channel open — "
                        "forced reattach %s\n", reattached ? "OK" : "FAILED");
             }
+            // If the helper keeps the target session alive, preserve the
+            // one-shot static tweaks across an ordinary app close instead of
+            // stopping them here. Live-loop entries still stop below, and a
+            // manual Clean Up (terminating == false) still stops everything.
+            // On Terminus, preserve one-shot static tweaks even on the first
+            // close (before the helper owns the target session). The patches
+            // live in SpringBoard; the app-side local target session stopping
+            // is not a reason to revert them. A manual Clean Up still reverts
+            // everything because terminating == false there.
+            const bool preservingTweaks = terminating &&
+                ((terminus_backend_is_helper_client() &&
+                  TerminusDuoGeneralSessionActive()) ||
+                 terminus_backend_target_supported());
+            if (preservingTweaks) g_settings_preserve_persistent_tweaks = 1;
             settings_stop_springboard_tweaks_locked("terminal cleanup", NO);
             settings_destroy_springboard_remote_call_locked(reason ?: "terminal KRW cleanup");
+            if (preservingTweaks) g_settings_preserve_persistent_tweaks = 0;
         } else {
             settings_forget_springboard_tweak_state_locked();
         }
+    }
+
+    // iOS 27 Terminus: hand the ANE/KRW carrier to a persistent helper before
+    // this process releases the local chain, but only on an app-termination
+    // path. A Clean Up leaves the app running; installing then would bind a
+    // helper that waits for this PID while this app waits for the helper.
+    if (terminating && !terminus_backend_is_helper_client()) {
+        (void)terminus_backend_install_helper();
     }
 
     // The Process Viewer's warm fastkill session holds a hijacked launchd
@@ -4002,6 +4079,22 @@ BOOL settings_krw_reattach_suppressed(void)
     return (g_app_in_background != 0 || g_screen_awake == 0);
 }
 
+// iOS 27 Terminus: on background/screen sleep, install the persistent helper
+// while the local KRW is still available. The helper waits for this process to
+// exit, so the current app must keep using its own local chain. That is
+// enforced by the helper's wait-file advertisement: while it names this PID,
+// terminus_backend_helper_available()/connect refuse the waiting helper.
+static void settings_install_terminus_helper_for_background(void)
+{
+    if (!terminus_backend_target_supported()) return;
+    if (!terminus_backend_launchd_remote_call_supported()) return;
+    if (terminus_backend_is_helper_process() ||
+        terminus_backend_is_helper_client()) return;
+    if (terminus_backend_helper_waiting_for_self()) return;
+    if (!g_kexploit_done || !kexploit_krw_ready()) return;
+    (void)terminus_backend_install_helper();
+}
+
 // Detach the KRW sockets to launchd on backgrounding so the primitive survives
 // device sleep (a session still held live by a suspended Cyanide dies across
 // sleep; one resting only in launchd's fileports does not). Live loops must be
@@ -4075,6 +4168,8 @@ void settings_detach_krw_for_background(void)
                "hijacked launchd thread can be restored\n", parked);
     }
     excport_teardown_bypass_end("background-detach");
+
+    settings_install_terminus_helper_for_background();
 }
 
 // Deliberately does NOT pull the fds back on wake any more.
@@ -10288,6 +10383,29 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                     runCompletionMessage = @"Terminus VM dump complete.";
                     return;
                 }
+                if (passed && [d boolForKey:@"TerminusOffsetProbe"]) {
+                    // Read-only on-device offset reporter. Builds a device /
+                    // profile / kernel-R/W / RemoteCall-offset report, echoes
+                    // it to the user log (copyable), and saves a shareable
+                    // copy under Documents for attaching to a Terminus PR.
+                    log_user("[TERMINUS] Offset probe: starting\n");
+                    NSString *savedPath = nil;
+                    NSString *report = TerminusProberRunAndSave(YES, &savedPath);
+                    for (NSString *reportLine in
+                         [report componentsSeparatedByString:@"\n"]) {
+                        log_user("%s\n", reportLine.UTF8String ?: "");
+                    }
+                    if (savedPath.length) {
+                        log_user("[TERMINUS] Offset probe report saved: %s\n",
+                                 savedPath.UTF8String);
+                    }
+                    runSucceeded = YES;
+                    runCompletionMessage = savedPath.length ?
+                        [NSString stringWithFormat:
+                            @"Terminus offset report saved to %@", savedPath] :
+                        @"Terminus offset report generated (see log).";
+                    return;
+                }
                 if (passed && [d boolForKey:@"TerminusDuoObjCTest"]) {
                     if (TerminusDuoRemoteCallSupported()) {
                         log_user("[TERMINUS] Duo r_* layer test: starting\n");
@@ -10618,7 +10736,14 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                     } else if (!gravityLiteEnabled) {
                         __sync_lock_test_and_set(&g_gravitylite_background_armed, 0);
                         settings_stop_gravity_motion();
-                        gravitylite_stop_in_session();
+                        // Only remote-stop Gravity when it was actually applied.
+                        // On A13 the post-tweak Duo session can wedge on this
+                        // SBIconController query even when Gravity was never
+                        // enabled; the run then never reaches session teardown.
+                        if (settings_tweak_is_applied(kSettingsGravityLiteEnabled)) {
+                            gravitylite_stop_in_session();
+                            settings_mark_tweak_applied(kSettingsGravityLiteEnabled, NO);
+                        }
                     }
 
                     if (runStatBar) {
@@ -10808,10 +10933,14 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                  ok ? "[OK]" : "[WARN]",
                                  ok ? "overlay active" : "did not install cleanly");
                         if (!ok) [runWarnings addObject:@"Dynamic Stage Lite"];
-                    } else if (!stageStripEnabled) {
+                    } else if (!stageStripEnabled &&
+                               settings_tweak_is_applied(kSettingsStageStripEnabled)) {
                         // Uninstall path: tear down the overlay if one survived
-                        // from a prior Run. No-op when the strip was never up.
+                        // from a prior Run. Do not touch the target session when
+                        // the strip was never applied — on A13 those post-tweak
+                        // remote calls can wedge and stall installer completion.
                         stagestrip_stop_in_session();
+                        settings_mark_tweak_applied(kSettingsStageStripEnabled, NO);
                     }
 
                     // Apply the icon grid, Dock contents, and page
@@ -10857,6 +10986,9 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                  (unsigned long long)(r_perf_round_trips() - layoutTrips));
                         settings_mark_tweak_applied(kSettingsLayoutExtrasEnabled, ok);
                         printf("[SETTINGS] Layout extras result=%d\n", ok);
+                        // iOS 26+ rebuilds the icon views, which drops themed images.
+                        if (settings_current_ios_major() >= 26)
+                            settings_schedule_themer_repair_burst("home layout rebuilt");
                         log_user("%s Home Layout Extras %s.\n",
                                  ok ? "[OK]" : "[WARN]",
                                  ok ? "applied to final layout" : "did not apply cleanly");
@@ -13343,6 +13475,12 @@ static void pm_teardown_fastkill_session_for_terminate(const char *reason)
 // (init failure).
 static int pm_launchd_session_ensure_locked(const char *what)
 {
+    if (!terminus_backend_launchd_remote_call_supported()) {
+        printf("[PROCMGR] fastkill: %s refused — launchd RemoteCall is disabled "
+               "on this A13 target (arming launchd wedges a launchd thread and "
+               "panics the device); use the Duo SpringBoard path\n", what);
+        return -7;
+    }
     // Never warm while a previous session's teardown is still running outside
     // the lock (see gPMTeardownInFlight). Waiting here, under pm_kill_lock, is
     // deadlock-free: the teardown took the session and released the lock
@@ -13574,6 +13712,145 @@ static uint64_t pm_root_call(RemoteCallSession *s, int timeoutMS, const char *fn
         printf("[FILES] root: launchd call %s did not complete (transport)\n", fn);
     }
     return r;
+}
+
+// ---- Terminus persistence helper installer -------------------------------
+//
+// Uses the already-warm launchd root session (Force Quit / File Browser) to
+// write a LaunchDaemon plist and load it. The helper is this app's own binary
+// in --terminus-helper mode, so it carries the app's signing/entitlements and
+// can open the private ANE transport. It is passed this process's PID and
+// waits for the app to exit before bringing up its own Terminus chain, so the
+// old and new bulk sessions never overlap in one boot.
+bool terminus_backend_install_helper_with_handoff(bool handoff)
+{
+    if (terminus_backend_is_helper_process() ||
+        terminus_backend_is_helper_client()) {
+        return true;
+    }
+    if (terminus_backend_helper_waiting_for_self()) return true;
+    if (!terminus_backend_target_supported()) return false;
+    if (!terminus_backend_launchd_remote_call_supported()) {
+        printf("[TERMINUS] persistent helper disabled on this A13 target — "
+               "the legacy launchd RemoteCall path wedges launchd threads; "
+               "using the local Duo SpringBoard target session instead\n");
+        return false;
+    }
+    if (!kexploit_krw_ready()) return false;
+
+    NSString *executable = NSBundle.mainBundle.executablePath;
+    NSString *home = NSHomeDirectory();
+    NSString *socketPath = [NSString stringWithUTF8String:
+        terminus_backend_helper_socket_path()];
+    if (!executable.length || !home.length || !socketPath.length) return false;
+
+    NSString *label = @"com.zeroxjf.ios-cyanide1.terminus-helper";
+    NSString *plistPath = [NSString stringWithFormat:
+        @"/Library/LaunchDaemons/%@.plist", label];
+    NSString *logPath = [home stringByAppendingPathComponent:
+        @"Library/Caches/terminus-helper.log"];
+    NSString *handoffArg = handoff ? @"<string>--handoff</string>" : @"";
+    NSString *plist = [NSString stringWithFormat:
+        @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+         "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+         "<plist version=\"1.0\"><dict>\n"
+         "<key>Label</key><string>%@</string>\n"
+         "<key>ProgramArguments</key><array>\n"
+         "<string>%@</string><string>--terminus-helper</string>"
+         "<string>%@</string><string>%d</string>%@\n"
+         "</array>\n"
+         "<key>RunAtLoad</key><true/>\n"
+         "<key>KeepAlive</key><true/>\n"
+         "<key>WorkingDirectory</key><string>%@</string>\n"
+         "<key>EnvironmentVariables</key><dict><key>HOME</key>"
+         "<string>%@</string></dict>\n"
+         "<key>StandardOutPath</key><string>%@</string>\n"
+         "<key>StandardErrorPath</key><string>%@</string>\n"
+         "</dict></plist>\n",
+         label, executable, socketPath, (int)getpid(), handoffArg,
+         home, home, logPath, logPath];
+    const char *plistCString = plist.UTF8String;
+    const char *plistPathCString = plistPath.UTF8String;
+    if (!plistCString || !plistPathCString) return false;
+    size_t plistLength = strlen(plistCString);
+    size_t pathLength = strlen(plistPathCString);
+
+    __block BOOL installed = NO;
+    NSString *error = nil;
+    (void)pm_with_launchd_session("install Terminus helper", &error,
+        ^(RemoteCallSession *session) {
+            BOOL ok = NO;
+            uint64_t content = pm_root_call(session, 2000, "malloc",
+                                            plistLength + 1, 0, 0, &ok);
+            if (!ok || !content) return;
+            if (![session remoteWriteString:content value:plistCString]) {
+                pm_root_call(session, 1000, "free", content, 0, 0, &ok);
+                return;
+            }
+            uint64_t path = pm_root_call(session, 2000, "malloc",
+                                         pathLength + 1, 0, 0, &ok);
+            if (!ok || !path) {
+                pm_root_call(session, 1000, "free", content, 0, 0, &ok);
+                return;
+            }
+            if (![session remoteWriteString:path value:plistPathCString]) {
+                pm_root_call(session, 1000, "free", path, 0, 0, &ok);
+                pm_root_call(session, 1000, "free", content, 0, 0, &ok);
+                return;
+            }
+            int fd = (int)pm_root_call(session, 2000, "open", path,
+                                       O_WRONLY | O_CREAT | O_TRUNC, 0644, &ok);
+            if (ok && fd >= 0) {
+                uint64_t wrote = pm_root_call(session, 3000, "write", fd,
+                                              content, plistLength, &ok);
+                pm_root_call(session, 1000, "close", fd, 0, 0, &ok);
+                if (ok && wrote == plistLength) {
+                    NSString *command = [NSString stringWithFormat:
+                        @"launchctl bootstrap system %@ 2>/dev/null || "
+                         "launchctl load -w %@", plistPath, plistPath];
+                    const char *commandCString = command.UTF8String;
+                    if (commandCString) {
+                        uint64_t commandBuffer = pm_root_call(session, 2000,
+                                                              "malloc",
+                                                              strlen(commandCString) + 1,
+                                                              0, 0, &ok);
+                        if (ok && commandBuffer) {
+                            if ([session remoteWriteString:commandBuffer
+                                                     value:commandCString]) {
+                                pm_root_call(session, 3000, "system",
+                                             commandBuffer, 0, 0, &ok);
+                                if (ok) installed = YES;
+                            }
+                            pm_root_call(session, 1000, "free", commandBuffer,
+                                         0, 0, &ok);
+                        }
+                    }
+                }
+            }
+            pm_root_call(session, 1000, "free", path, 0, 0, &ok);
+            pm_root_call(session, 1000, "free", content, 0, 0, &ok);
+        });
+    if (installed) {
+        // The helper binds its socket before starting the ANE chain. Wait for
+        // that socket so the next app launch attaches instead of racing into
+        // a second local Terminus chain.
+        const char *socketCString = socketPath.fileSystemRepresentation;
+        for (int i = 0; i < 100; i++) {
+            if (socketCString && access(socketCString, F_OK) == 0) break;
+            usleep(100000);
+        }
+    }
+    printf("[TERMINUS] helper install %s (plist=%s)%s%s\n",
+           installed ? "requested" : "failed", plistPath.UTF8String,
+           error.length ? " error=" : "",
+           error.length ? error.UTF8String : "");
+    return installed;
+}
+
+bool terminus_backend_install_helper(void)
+{
+    return terminus_backend_install_helper_with_handoff(false);
 }
 
 static NSString *const kPMRootTransportError = @"A call into launchd did not complete. Try again.";
@@ -15966,7 +16243,39 @@ UIViewController *settings_make_daemons_viewer(void)
     return [[DaemonsViewController alloc] init];
 }
 
+// The kernel-reading tools below decoded heap pointers with xpaci(), which
+// drops the MTE tag on iPhone18,x and newer and panicked the kernel (Kernel
+// tag check fault, Cyanide-terminus issue #1). They now use kptr_strip(),
+// which keeps the tag, but that is not yet confirmed on an MTE device. Until
+// it is, hide them there. Set to YES once Process Viewer, File Browser,
+// Daemon Manager, System Info and Cache Cleaner run clean on an iPhone 17 Pro
+// Max.
+static const BOOL kKernelToolsVerifiedOnMTE = NO;
+
+static BOOL settings_is_mte_hidden_tool(NSDictionary *row)
+{
+    if (kKernelToolsVerifiedOnMTE || !gKernelUsesMTE) return NO;
+    static NSSet<NSString *> *tools;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        tools = [NSSet setWithArray:@[ @"procmgr", @"filebrowser", @"daemons",
+                                       @"sysinfo", @"cleaner" ]];
+    });
+    NSString *custom = row[@"custom"];
+    return custom && [tools containsObject:custom];
+}
+
 - (NSArray<NSDictionary *> *)allSystemBundleRows
+{
+    NSArray<NSDictionary *> *rows = [self allSystemBundleRowsUnfiltered];
+    NSIndexSet *keep = [rows indexesOfObjectsPassingTest:
+        ^BOOL(NSDictionary *row, NSUInteger idx, BOOL *stop) {
+            return !settings_is_mte_hidden_tool(row);
+        }];
+    return [rows objectsAtIndexes:keep];
+}
+
+- (NSArray<NSDictionary *> *)allSystemBundleRowsUnfiltered
 {
     return @[
         @{ @"title": @"OTA Updates",       @"icon": @"icloud.slash.fill",    @"color": [UIColor systemGrayColor],   @"section": @(SectionOTA) },
@@ -16106,7 +16415,11 @@ UIViewController *settings_make_daemons_viewer(void)
             if (n == 0) return 0;
             return self.changelogExpanded ? n + 2 : 1;
         }
-        case RootSectionActions:        return 5;
+        case RootSectionActions:
+            // One extra "Terminus Offset Probe" action on the iOS 27 (Terminus)
+            // era only; the DarkSword-era builds (iOS 17-26) do not show it.
+            return ([NSProcessInfo processInfo].operatingSystemVersion.majorVersion
+                        >= 27) ? 6 : 5;
         case RootSectionTweakBundles:   return (NSInteger)self.tweakBundleRows.count;
         case RootSectionInDev:         return (NSInteger)self.inDevBundleRows.count;
         case RootSectionSystemBundles:  return (NSInteger)self.systemBundleRows.count;
@@ -16168,14 +16481,8 @@ UIViewController *settings_make_daemons_viewer(void)
     }
     if (s == SectionLayoutExtras) {
         NSInteger major = [[NSProcessInfo processInfo] operatingSystemVersion].majorVersion;
-        if (major >= 27) {
-            return @"Adds extra padding and per-icon scaling on top of the stock home/dock layout. Icons keep their proportions; padding moves them closer together, so with a lot of padding also lower the icon scale. Hit Run to apply; values aren't persisted across respring.";
-        }
         if (major >= 26) {
-            return [NSString stringWithFormat:
-                @"Adds extra padding and per-icon scaling on top of the stock home/dock layout.\n\n"
-                @"Running on iOS %ld: the upstream config-mutation path doesn't exist (AMUIInfographIconListLayout has no mutable configuration), so the iOS 26 path instead walks the live SBIconListView/SBIconView hierarchy and adjusts frames + iconImageInfo directly. One-shot at Run; iOS 26 may re-fit on a subsequent layout pass (rotation, page swipe).",
-                (long)major];
+            return @"Adds extra padding and icon scaling on top of the stock home/dock layout. New apps and pages use it too. Icons keep their proportions; padding moves them closer together, so with a lot of padding also lower the icon scale. Widgets keep their size. Hit Run to apply; values aren't persisted across respring.";
         }
         return @"Adds extra padding and per-icon scaling on top of the stock home/dock layout. Defaults are zero padding and 100% scale (no change). Toggle Enable on and hit Run to apply; values aren't persisted across respring.";
     }
@@ -18735,11 +19042,20 @@ void cyanide_present_contact(UIViewController *host)
             color  = UIColor.systemRedColor;
             cell.textLabel.text = @"Reset All Packages";
             cell.detailTextLabel.text = anyInstalledOrQueued ? nil : @"Nothing active";
-        } else {
+        } else if (indexPath.row == 4) {
             rowEnabled = YES;
             symbol = @"arrow.down.circle.fill";
             color  = UIColor.systemBlueColor;
             cell.textLabel.text = @"Check for Updates";
+        } else {
+            // Row 5 (iOS 27 / Terminus era only -- see numberOfRowsInSection).
+            // Read-only device/profile/offset report for contributors.
+            rowEnabled = supported;
+            symbol = @"doc.text.magnifyingglass";
+            color  = UIColor.systemTealColor;
+            cell.textLabel.text = @"Terminus Offset Probe";
+            cell.detailTextLabel.text = supported ? @"Share a report for new-device support"
+                                                  : @"Unsupported device";
         }
 
         UIColor *effectiveColor = rowEnabled ? color : UIColor.tertiaryLabelColor;
@@ -19748,6 +20064,145 @@ void cyanide_present_contact(UIViewController *host)
     });
 }
 
+// Terminus Offset Probe: a read-only, shareable report for contributors adding
+// support for a new device/build. Brings up kernel R/W, dumps the device
+// identity, the matched profile and its capabilities, proof-of-KRW, and (when a
+// RemoteCall target exists) the runtime-resolved RemoteCall offsets, then hands
+// the saved file to a share sheet. No tweaks are applied.
+- (void)presentOffsetProbeLogAndRun
+{
+    LogViewController *log = [[LogViewController alloc] init];
+    log.title = @"Offset Probe";
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:log];
+    __weak UINavigationController *weakNav = nav;
+    __weak LogViewController *weakLog = log;
+    log.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                      primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+        [weakNav.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+    }]];
+    // Works from the start: the RemoteCall step has no time limit, and a run
+    // that hangs there is the one worth sharing. Until the report is finished
+    // it shares the log so far. finishedPath is only touched on main.
+    __block NSString *finishedPath = nil;
+    log.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemAction
+                      primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+        LogViewController *lv = weakLog;
+        if (!lv || lv.presentedViewController) return;
+        NSString *text = nil;
+        NSString *path = finishedPath;
+        if (!path) {
+            text = [@"(offset probe log, report not finished)\n"
+                stringByAppendingString:log_inapp_buffer_snapshot() ?: @""];
+            path = TerminusProberWriteReportToDocuments(text);
+        }
+        id item = path.length ? (id)[NSURL fileURLWithPath:path] : (id)text;
+        UIActivityViewController *av = [[UIActivityViewController alloc]
+            initWithActivityItems:@[item] applicationActivities:nil];
+        av.popoverPresentationController.barButtonItem =
+            lv.navigationItem.rightBarButtonItem;
+        [lv presentViewController:av animated:YES completion:nil];
+    }]];
+
+    // The log can stay silent for minutes, so show a spinner and a running
+    // clock above the title until the report is done.
+    UIBarButtonItem *shareItem = log.navigationItem.rightBarButtonItem;
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    [spinner startAnimating];
+    log.navigationItem.rightBarButtonItems =
+        @[shareItem, [[UIBarButtonItem alloc] initWithCustomView:spinner]];
+    log.navigationItem.prompt = @"Probe running… 0:00 (can take 5 minutes)";
+    NSDate *started = [NSDate date];
+    NSString *(^elapsed)(void) = ^NSString *{
+        int s = (int)-started.timeIntervalSinceNow;
+        return [NSString stringWithFormat:@"%d:%02d", s / 60, s % 60];
+    };
+    NSTimer *clock = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        LogViewController *lv = weakLog;
+        if (!lv) { [t invalidate]; return; }
+        lv.navigationItem.prompt = [NSString stringWithFormat:
+            @"Probe running… %@ (can take 5 minutes)", elapsed()];
+    }];
+    // Common modes: keeps ticking while the log is being scrolled.
+    [NSRunLoop.mainRunLoop addTimer:clock forMode:NSRunLoopCommonModes];
+    void (^stopRunning)(NSString *) = ^(NSString *status) {   // main thread only
+        [clock invalidate];
+        LogViewController *lv = weakLog;
+        lv.navigationItem.rightBarButtonItems = @[shareItem];
+        lv.navigationItem.prompt = status;
+    };
+
+    [self presentViewController:nav animated:YES completion:^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (!settings_try_claim_actions_lock(
+                    "Offset Probe",
+                    "[PROBE] Another action is already running; try again when it has finished.")) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    stopRunning(@"Not started: another action is running");
+                });
+                return;
+            }
+            NSString *report = nil;
+            NSString *savedPath = nil;
+            @try {
+                log_user("[PROBE] Generating Terminus offset report (no tweaks are applied)…\n");
+                report = TerminusProberGenerateReport(YES, ^(NSString *line) {
+                    log_user("%s\n", line.UTF8String ?: "");
+                });
+                savedPath = TerminusProberWriteReportToDocuments(report);
+            } @finally {
+                settings_release_actions_lock();
+            }
+            NSString *finalPath = savedPath;
+            NSString *finalReport = report;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                stopRunning(finalReport.length
+                    ? [NSString stringWithFormat:@"Probe finished in %@. Tap share to send it.", elapsed()]
+                    : @"Probe stopped without a report");
+                if (!weakLog) return;
+                if (finalReport.length == 0) {
+                    log_user("[PROBE] No report was produced; nothing to share.\n");
+                    return;
+                }
+                if (finalPath.length) {
+                    finishedPath = finalPath;
+                    log_user("[PROBE] Report saved: %s\n", finalPath.UTF8String);
+                } else {
+                    log_user("[PROBE] Could not write a file; the share button sends the log.\n");
+                }
+                log_user("[PROBE] Tap the share button (top right) to send it.\n");
+            });
+        });
+    }];
+}
+
+- (void)runTerminusOffsetProbe
+{
+    if (!settings_device_supported()) {
+        settings_simple_alert(self, @"Not Supported", settings_unsupported_message());
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"Terminus Offset Probe?"
+                         message:@"Brings up kernel R/W and collects a read-only device, "
+                                  "profile and offset report you can share with the project "
+                                  "to help add support for new devices. No tweaks are applied.\n\n"
+                                  "On A18 / M4 a run can reboot the device, and resolving the "
+                                  "RemoteCall offsets can require a reboot afterward."
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                           style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"Run Probe"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *_) {
+        [weakSelf presentOffsetProbeLogAndRun];
+    }]];
+    settings_present_controller(ac, self);
+}
+
 - (void)runSupervisionAction:(NSString *)action
 {
     if (!settings_device_supported()) return;
@@ -20567,6 +21022,8 @@ void cyanide_present_contact(UIViewController *host)
             settings_present_controller(ac, self);
         } else if (indexPath.row == 4) {
             [[UpdateChecker shared] checkForUpdatesManuallyFrom:self];
+        } else if (indexPath.row == 5) {
+            [self runTerminusOffsetProbe];
         }
     }
 

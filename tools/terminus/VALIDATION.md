@@ -121,11 +121,39 @@ Use the same steps. The expected profile is `iphone19,2-24A446`.
 
 ## What is not yet ported
 
-- Terminus persistence across app launches. Cyanide re-exploits on every
-  launch on iOS 27; the old launchd-anchored socket recovery is disabled.
 - Cyanide offsets outside the RemoteCall/primitive set. Tweak-specific
   structures still inherit nearby iOS 26 values where no iOS 27 measurement is
   available, so individual tweaks need validation separately.
 - The remaining Terminus profiles without a completed Cyanide offset/tweak
   path stay disabled; a Terminus profile alone is not sufficient for
   admission.
+
+## Community Terminus PR profiles (ported 2026-12-27, untested in Cyanide)
+
+Ported from Revealer-team/Terminus pull requests. Each was runtime-validated
+by its PR author on the physical device (except where noted); none has been
+run with Cyanide. Offsets were trusted from the PR, not re-derived from the
+kernelcache here. Treat every row as a candidate until a tester posts a clean
+Terminus Offset Probe.
+
+| Device | iOS | Build | RemoteCall | Source | Upstream evidence |
+| --- | --- | --- | --- | --- | --- |
+| iPhone 15 Pro (`iPhone16,1`) | 27.0.1 | `24A446` | yes (shares the `iPhone16,2` block and kernelcache) | PR #33 | KRW proof + animated SpringBoard overlay, `getpid=37`, exact restore |
+| iPhone 17 (`iPhone18,3`) | 27.2.1 | `24B156` | yes (own block) | PR #34 | KRW proof + SpringBoard overlay on two boots |
+| iPhone Air (`iPhone18,4`) | 27.2.1 | `24B156` | no | PR #38 | KRW proof via the Fluidity adapter; kernel R/W only |
+| iPhone 14 Pro (`iPhone15,2`) | 27.2 | `24B119` | no | PR #37 | KRW proof on device (`capabilities=0xbff`) |
+| iPhone 14 Pro (`iPhone15,2`) | 27.2.1 | `24B156` | no | PR #37 | offsets-verified, on-device validation pending |
+
+Notes:
+
+- `iPhone16,1` reuses the kernel-R/W profile, RemoteCall block and completed
+  model-load acceptance of `iPhone16,2` / 24A446 (identical kernelcache,
+  sha256 `71d3232a…feea6f243`). Its only device-specific change is a larger
+  KASLR squeeze headroom (1536 MiB), because the 15 Pro jetsams earlier than
+  the Pro Max during the disclosure fill.
+- `iPhone18,4` and both `iPhone15,2` rows carry a kernel-R/W profile but **no
+  RemoteCall offset table**, so SpringBoard tweaks cannot inject yet; kernel
+  read/write and the offset probe run. RemoteCall offsets for these still have
+  to be derived (see `tools/terminus/rcfinder`).
+- `iPhone15,2` is A16 (HWX subtype 6) and reuses the existing subtype-6
+  carriers shared with `iPhone15,3`; no new templates were added.
