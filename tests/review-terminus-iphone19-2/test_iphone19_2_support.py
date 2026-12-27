@@ -98,6 +98,11 @@ assert "(a & 0xF0FFFF0000000000ULL) == 0xF0FFFE0000000000ULL" in XPACI
 assert "RCPreservesKernelMTETags" in REMOTE_IMPL
 assert "RCPointerForAccess" in REMOTE_IMPL
 assert "raw & kDuoTagMask" in REMOTE_IMPL
+assert "gRCDuoLocalThreadTag" in REMOTE_IMPL
+assert "gRCDuoTargetThreadTag" in REMOTE_IMPL
+assert "&gRCDuoLocalThreadTag" in REMOTE_IMPL
+assert "firstThread = RCRetagThreadPointer(firstThread, &gRCDuoTargetThreadTag)" in REMOTE_IMPL
+assert "candidate = RCRetagThreadPointer(candidate," in REMOTE_IMPL
 assert "addr | 0x0f00000000000000ULL" in KRW
 assert "kvaddr |= 0x0f00000000000000ULL" in KSAFE
 assert "value | 0x0f00000000000000ULL" in KUTILS
