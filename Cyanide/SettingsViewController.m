@@ -11803,6 +11803,7 @@ static NSString *pm_chip_name(NSString *machine) {
             @"iPhone16,1": @"A17 Pro", @"iPhone16,2": @"A17 Pro",
             @"iPhone17,1": @"A18 Pro", @"iPhone17,2": @"A18 Pro",
             @"iPhone17,3": @"A18",     @"iPhone17,4": @"A18",
+            @"iPhone19,2": @"A20 Pro",
         };
     });
     NSString *c = chips[machine];

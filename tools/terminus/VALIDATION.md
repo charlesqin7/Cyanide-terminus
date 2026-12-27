@@ -6,7 +6,8 @@ The Terminus backend in Cyanide is gated by exact machine/build rows in
 | Device | iOS | Build | Status |
 | --- | --- | --- | --- |
 | iPhone 11 / 11 Pro / SE (2nd gen) | 27.2.1 | `24B156` | iPhone 11 Pro: Terminus KRW, kernel-header read, bulk session, and fast SpringBoard lookup validated. RemoteCall init is being ported to the Terminus H12 max/exact carriers; the latest build is awaiting a clean on-device run. `iPhone12,1` / `iPhone12,8` use the same A13 offsets and have allproc anchors, but have not been run in Cyanide. |
-| iPhone 17 Pro Max (`iPhone18,2`) | 27.0.1 | `24A446` | Candidate, not yet runtime-validated in Cyanide |
+| iPhone 17 Pro Max (`iPhone18,2`) | 27.0.1 | `24A446` | Validated in Cyanide (Beta 1): kernel read/write, SpringBoard channel, and tweaks confirmed applying on-device. |
+| iPhone 18 Pro (`iPhone19,2`) | 27.0.1 | `24A446` | Candidate in Cyanide. The exact-build Terminus profile and its kernel read/write proof are runtime-validated upstream; Cyanide's iPhone19,2 offsets and RemoteCall row are ported from Fluidity, but the SpringBoard/tweak path has not been run on this model yet. |
 
 ## Build
 
@@ -90,16 +91,33 @@ The first arm is now fast (the SpringBoard tail lookup is a few reads), but the
 H12 carrier writes still need the clean run above. If Cyanide goes to the
 background, the arm is refused by design.
 
-## iPhone 17 Pro Max (27.0.1, `24A446`) — candidate
+## iPhone 17 Pro Max (27.0.1, `24A446`) — validated
 
 Use the same steps. The expected profile is `iphone18,2-24A446`. The kernel
 addresses, bulk cache slots and H18 carrier geometry were derived from the
 exact `24A446` kernelcache and the device's native H18 models; the HWX CPU
-subtype is 10. The profile has **not** been run on hardware yet.
+subtype is 10. On-device runs confirmed the full chain, including applying
+tweaks through the SpringBoard channel.
 
-If the ANE model admission fails, the log will stop before any kernel write.
-The candidate should remain disabled in `terminus_backend.m` until the
-on-device read/write/proof and cleanup pass.
+## iPhone 18 Pro (27.0.1, `24A446`) — candidate
+
+Use the same steps. The expected profile is `iphone19,2-24A446`.
+
+- The exact `iPhone19,2` / `24A446` Terminus profile is already carried by
+  vendored Terminus. Its kernel I/O proof and acknowledged bulk session were
+  runtime-validated on iPhone 18 Pro upstream.
+- The Cyanide-side `iPhone19,2` / `24A446` RemoteCall row uses the
+  `arm64e.x1` layout shared with `iPhone19,4` / `24A94425`, with the
+  iPhone19,2-specific `allproc`, PID-hash descriptor, and platform-policy
+  globals. The matching values are recorded in
+  [Fluidity](https://github.com/RomashkaTea/Fluidity).
+- Do not fold iPhone19,2 into the iPhone18,2 H18 values. `iPhone19,2` uses
+  `t_tro=0x428`, `ctid=0x500`, `mutex=0x450`, and `ast=0x444`; the H18
+  `iPhone18,2` row uses `0x420`, `0x4f8`, `0x448`, and `0x43c`.
+- Cyanide enables the exact machine/build row once the Terminus profile is
+  found and its own offsets match. A successful run should log
+  `[TERMINUS] starting profile=iphone19,2-24A446`; the full SpringBoard tweak
+  path still needs an on-device pass before this row can be marked validated.
 
 ## What is not yet ported
 
@@ -108,5 +126,6 @@ on-device read/write/proof and cleanup pass.
 - Cyanide offsets outside the RemoteCall/primitive set. Tweak-specific
   structures still inherit nearby iOS 26 values where no iOS 27 measurement is
   available, so individual tweaks need validation separately.
-- The other Terminus profiles (`iPad16,1`, `iPhone19,2`, `iPhone19,4`) are not
-  admitted by Cyanide until their Cyanide offsets are ported.
+- The remaining Terminus profiles without a completed Cyanide offset/tweak
+  path stay disabled; a Terminus profile alone is not sufficient for
+  admission.

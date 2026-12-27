@@ -7,12 +7,15 @@
 | ✅ Supported | iOS/iPadOS **17.0 – 18.7.1** (DarkSword) |
 | ✅ Supported | iOS/iPadOS **26.0 – 26.0.1** (DarkSword) |
 | 🧪 Terminus (beta) | iPhone 17 Pro Max (`iPhone18,2`) on iOS **27.0.1** (`24A446`) — tweaks confirmed applying on-device; see [Beta 1](https://github.com/kolbicz/Cyanide-terminus/releases/tag/beta-1) |
+| 🧪 Terminus (candidate) | iPhone 18 Pro (`iPhone19,2`) on iOS **27.0.1** (`24A446`) — exact-build Terminus profile and Cyanide offset table enabled; awaiting on-device validation in Cyanide |
 | 🧪 Terminus (in progress) | iPhone 11 / 11 Pro / SE (2nd generation) on iOS **27.2.1** (`24B156`) — kernel read/write works, but the in-memory SpringBoard tweak layer does not run yet |
 | ❌ Not supported | iOS 16.x and earlier, **18.7.2 – 25.x**, **26.1 and later** on the DarkSword path; any iOS 27 device/build without an exact Terminus profile |
 
 **Memory Integrity Enforcement (iPhone 17 / A19 and M5) blocks the DarkSword exploit, not the Terminus ANE primitive.** On iOS 27, Cyanide uses [Terminus](https://github.com/Revealer-team/Terminus) and admits only exact machine/build pairs whose kernel offsets and ANE geometry have been ported. The iPhone 17 Pro Max has now been run on-device and applies tweaks; the A13 rows (iPhone 11 / 11 Pro / SE 2) acquire kernel read/write but cannot yet apply tweaks. Unknown iOS 27 targets fail before ANE initialization.
 
 > **Terminus status (iOS 27 is early beta — expect breakage):** on the iPhone 17 Pro Max (27.0.1) the full chain runs end to end: it acquires kernel read/write, opens the SpringBoard channel, and applies tweaks. On the A13 rows (iPhone 11 / 11 Pro / SE 2, 27.2.1) the primitive's profile is validated and Cyanide reaches kernel read/write and opens the SpringBoard channel, but the in-memory RemoteCall arm into SpringBoard fails, so no tweak runs there yet. Frameworks were checked against both 27.0.1 (`24A446`) and 27.2.1 (`24B156`); the gap on A13 is the SpringBoard injection layer, not iOS version compatibility.
+
+The iPhone 18 Pro (`iPhone19,2`) row uses the exact-build `24A446` Terminus profile and the Cyanide offset layout referenced by [Fluidity](https://github.com/RomashkaTea/Fluidity). It is enabled as a candidate: the Terminus profile and its kernel read/write proof are runtime-validated upstream, but Cyanide's full SpringBoard tweak path still needs an on-device run on that model.
 
 **iOS 15 and 16 are out of scope by choice, not by limitation.** Every device on
 those versions is jailbreakable with
@@ -445,6 +448,20 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   build
 ```
+
+### Build with GitHub Actions
+
+The repository includes `.github/workflows/build-ipa.yml`, which builds the
+unsigned IPA on GitHub's macOS runner without requiring a Mac locally.
+
+1. Fork the repository to your GitHub account and push your branch to the fork.
+2. Open the fork's **Actions** tab, select **Build IPA**, and choose
+   **Run workflow**. Keep scheme `Cyanide` and archs `arm64e` for a normal build.
+3. Download the `Cyanide-IPA` artifact from the completed run and extract the
+   IPA inside it.
+
+The resulting IPA is unsigned. Install it through your normal sideload/TrollStore
+workflow, which handles signing on the device or on your computer.
 
 ## License
 

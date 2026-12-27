@@ -18,6 +18,10 @@
     "iphone18,2-24A446": {
       "allproc": "0xfffffe000b79c840",
       "source": "XPF on the exact iPhone18,2 27.0.1 24A446 kernelcache"
+    },
+    "iphone19,2-24A446": {
+      "allproc": "0xfffffe000b7c8840",
+      "source": "Fluidity 24A446 target table (iPhone19,2, iOS 27.0.1) and the exact iPhone19,2 kernelcache"
     }
   }
 }
