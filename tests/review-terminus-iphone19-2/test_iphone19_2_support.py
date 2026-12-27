@@ -24,6 +24,8 @@ KSAFE = (ROOT / "Cyanide/kexploit/ksafe.m").read_text(encoding="utf-8")
 KUTILS = (ROOT / "Cyanide/kexploit/kutils.m").read_text(encoding="utf-8")
 KRW_HEADER = (ROOT / "Cyanide/kexploit/krw.h").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+HOME = (ROOT / "Cyanide/installer/HomeViewController.m").read_text(encoding="utf-8")
+SETTINGS = (ROOT / "Cyanide/SettingsViewController.m").read_text(encoding="utf-8")
 
 # Exact machine/build admission and the matching Terminus profile.
 assert 'TerminusCyanideOffsetsSupported' in BACKEND
@@ -89,6 +91,11 @@ assert ".thread_ast = 0x43c," not in a20_table
 
 assert "iPhone 18 Pro (`iPhone19,2`)" in README
 
+# The upstream Home and MTE tool gates are re-enabled for this fork's
+# iPhone19,2 validation build so the normal Run Exploit UI is reachable.
+assert "static const BOOL kHomeToolsAvailable = YES;" in HOME
+assert "static const BOOL kKernelToolsVerifiedOnMTE = YES;" in SETTINGS
+
 # iPhone19,2 general-session diagnostics must reach the user-visible live log.
 assert "log_user" in SELFTEST
 assert "logger ?: TerminusDuoLogger()" in SELFTEST
@@ -137,6 +144,14 @@ assert "kReadSessionIdleNs" in REMOTE_IMPL
 assert "pthread_cond_timedwait(&gRCDuoGeneral.cond" in REMOTE_IMPL
 assert "RCDuoClearInstalledHandler" in REMOTE_IMPL
 assert "handler_cleared=1" in REMOTE_IMPL
+assert "remainingPorts" in REMOTE_IMPL
+assert "handler clear action port" in REMOTE_IMPL
+assert "handler_clear_verify=0 actions=0x%016llx ports_remaining=%llu tro=0x%016llx" in REMOTE_IMPL
+assert "target exception ports remained after clear: %llu" in REMOTE_IMPL
+assert "reason=handler-clear-unverified" in REMOTE_IMPL
+# The old verification required tro_exc_actions itself to be zero; XNU keeps
+# that array allocated and clears the per-type ports instead.
+assert "handler_clear_verify=0 actions=0x%016llx tro=0x%016llx" not in REMOTE_IMPL
 assert "off_vm_map_header_nentries = 0x28;" in OFFSETS
 
 # High-volume Duo/worker tracing is opt-in through verbose logging.

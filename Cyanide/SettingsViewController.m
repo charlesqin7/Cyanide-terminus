@@ -16243,14 +16243,10 @@ UIViewController *settings_make_daemons_viewer(void)
     return [[DaemonsViewController alloc] init];
 }
 
-// The kernel-reading tools below decoded heap pointers with xpaci(), which
-// drops the MTE tag on iPhone18,x and newer and panicked the kernel (Kernel
-// tag check fault, Cyanide-terminus issue #1). They now use kptr_strip(),
-// which keeps the tag, but that is not yet confirmed on an MTE device. Until
-// it is, hide them there. Set to YES once Process Viewer, File Browser,
-// Daemon Manager, System Info and Cache Cleaner run clean on an iPhone 17 Pro
-// Max.
-static const BOOL kKernelToolsVerifiedOnMTE = NO;
+// The kernel-reading tools use kptr_strip() to retain the MTE heap tag.
+// Enable them for this fork's iPhone19,2 / 24A446 validation build; upstream
+// hides them on MTE devices until hardware validation is complete.
+static const BOOL kKernelToolsVerifiedOnMTE = YES;
 
 static BOOL settings_is_mte_hidden_tool(NSDictionary *row)
 {

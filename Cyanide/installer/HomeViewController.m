@@ -16,9 +16,9 @@ static NSString * const kGitHubRepoURL   = @"https://github.com/kolbicz/cyanide"
 
 static const CGFloat kMargin = 20.0;
 
-// The Home tools are off until they work properly on every supported device.
-// Set to YES to bring them back.
-static const BOOL kHomeToolsAvailable = NO;
+// Re-enabled for the iPhone19,2 / 24A446 MTE validation build. Upstream keeps
+// the Home rows off while the tools are being stabilized.
+static const BOOL kHomeToolsAvailable = YES;
 
 @interface HomeViewController ()
 @property (nonatomic, strong) UIScrollView *scrollView;

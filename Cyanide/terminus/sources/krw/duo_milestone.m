@@ -7839,6 +7839,7 @@ static BOOL RCDuoClearInstalledHandler(
         return NO;
     }
     uint64_t finalTro = 0, actions = 0;
+    uint64_t remainingPorts = 0;
     if (!RCReadSessionBegin(&clearError, @"handler clear verify")) {
         if (error) *error = clearError;
         return NO;
@@ -7847,6 +7848,32 @@ static BOOL RCDuoClearInstalledHandler(
                            &clearError, @"handler clear final thread_ro") &&
              RCRead64(finalTro + o->thread_ro_exc_actions, &actions,
                       &clearError, @"handler clear final exception actions");
+    if (readOK && actions != 0) {
+        if (!RCIsKernelPointer(actions)) {
+            clearError = RCError(172,
+                @"handler clear final exception actions pointer was invalid");
+            readOK = NO;
+        } else {
+            // XNU keeps the exception_action array allocated when exception
+            // ports are cleared; only each action's port becomes NULL. Verify
+            // the ports for the masks we installed instead of requiring the
+            // tro_exc_actions pointer itself to become zero.
+            // struct exception_action: port (+0x00, 8), flavor (+0x08, 4),
+            // behavior (+0x0c, 4), privileged (+0x10, 4), hardened (+0x14, 4),
+            // label (+0x18, 8); array stride 0x20.
+            for (unsigned type = 1; type < 32; ++type) {
+                if (!(masks & ((exception_mask_t)1U << type))) continue;
+                uint64_t port = 0;
+                if (!RCRead64(actions + (uint64_t)type * 0x20ULL, &port,
+                              &clearError,
+                              @"handler clear action port")) {
+                    readOK = NO;
+                    break;
+                }
+                if (port != 0) remainingPorts++;
+            }
+        }
+    }
     endError = nil;
     readEnded = RCReadSessionEnd(&endError, @"handler clear verify");
     if (!readOK || !readEnded) {
@@ -7854,18 +7881,18 @@ static BOOL RCDuoClearInstalledHandler(
             @"handler clear could not verify exception actions");
         return NO;
     }
-    if (actions != 0) {
+    if (remainingPorts != 0) {
         RCLog(logger,
-              @"RC DUO CLEANUP handler_clear_verify=0 actions=0x%016llx tro=0x%016llx",
-              actions, finalTro);
+              @"RC DUO CLEANUP handler_clear_verify=0 actions=0x%016llx ports_remaining=%llu tro=0x%016llx",
+              actions, (unsigned long long)remainingPorts, finalTro);
         if (error) *error = RCError(173, [NSString stringWithFormat:
-            @"target exception actions remained after clear: 0x%016llx",
-            actions]);
+            @"target exception ports remained after clear: %llu",
+            (unsigned long long)remainingPorts]);
         return NO;
     }
     RCLog(logger,
-          @"RC DUO CLEANUP handler_cleared=1 tro=0x%016llx actions=0x0",
-          finalTro);
+          @"RC DUO CLEANUP handler_cleared=1 tro=0x%016llx actions=0x%016llx remaining_ports=0",
+          finalTro, actions);
     return YES;
 }
 
@@ -11934,14 +11961,14 @@ cleanup:
         }
     }
 
-    // thread_set_exception_ports may replace and retire the captured threads_ro
-    // allocation.  Never write targetTro+exc_actions after helper completion;
+    // Never write targetTro+exc_actions after helper completion.  If the live
+    // port verification above could not clear the installed exception actions,
     // retain the live receive right until reboot instead.
     if (actionsMayBeInstalled) {
         gRCDuoCleanupRequiresReboot = YES;
         gRCDuoCleanupRebootTargetPID = springBoardPID;
         RCLog(logger,
-              @"RC DUO CLEANUP target_handler_retained=1 reason=threads-ro-rotated reboot_required=1 pid=%d",
+              @"RC DUO CLEANUP target_handler_retained=1 reason=handler-clear-unverified reboot_required=1 pid=%d",
               springBoardPID);
     }
     if (!success && firstExceptionReceived && !firstExceptionReplied) {
