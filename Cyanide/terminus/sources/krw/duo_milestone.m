@@ -10738,12 +10738,13 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
     }
     targetListHead = targetTask + o->task_threads;
     targetExpectedPrev = targetListHead;
-    if (!RCReadPointer(targetListHead, &targetThread,
+    uint64_t firstThread = 0;
+    if (!RCReadPointer(targetListHead, &firstThread,
                        &operationError, @"SpringBoard first thread")) {
         goto cleanup;
     }
+    targetThread = firstThread;
     if (targetNonMain) {
-        uint64_t firstThread = targetThread;
         uint64_t secondThread = 0;
         if (!RCReadPointer(firstThread + o->thread_task_threads, &secondThread,
                            &operationError, @"SpringBoard second thread") ||
@@ -10757,6 +10758,73 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
          * thread pointer for non-first threads (the first thread's prev is
          * the task's thread-list head address). */
         targetExpectedPrev = firstThread;
+
+        if (KRWDuoRemoteCallCurrentTarget() ==
+                KRWDuoRemoteCallTarget24A446) {
+            // iPhone19,2 / 24A446: the second thread can be parked off-CPU.
+            // Writing AST_GUARD into a sleeping thread does not guarantee a
+            // wakeup, and the old fixed index then stalls the arm until the
+            // long quiesce timeout. Prefer an on-CPU non-main thread while
+            // still falling back to the second thread when none is visible.
+            uint64_t selectedThread = 0, selectedPrev = 0;
+            uint64_t previous = firstThread;
+            unsigned selectedIndex = 0;
+            for (unsigned index = 1; index < 64; ++index) {
+                uint64_t candidate = 0;
+                NSError *scanError = nil;
+                if (!RCReadPointer(previous + o->thread_task_threads,
+                                   &candidate, &scanError,
+                                   @"SpringBoard thread scan next") ||
+                    !candidate || candidate == previous ||
+                    candidate == targetListHead) {
+                    if (scanError) {
+                        RCLog(logger,
+                              @"RC DUO THREAD_SCAN stop index=%u error=%@",
+                              index, scanError.localizedDescription ?:
+                                  @"unknown");
+                    }
+                    break;
+                }
+                uint32_t candidateCtid = 0;
+                uint64_t candidateCpu = 0;
+                NSError *fieldError = nil;
+                BOOL readable =
+                    RCRead32(candidate + o->thread_ctid, &candidateCtid,
+                             &fieldError, @"SpringBoard thread scan ctid") &&
+                    RCRead64(candidate + o->thread_machine_cpu_data,
+                             &candidateCpu, &fieldError,
+                             @"SpringBoard thread scan cpu_data");
+                if (readable) {
+                    RCLog(logger,
+                          @"RC DUO THREAD_SCAN index=%u ptr=0x%016llx ctid=0x%x cpu_data=0x%016llx",
+                          index, candidate, candidateCtid, candidateCpu);
+                    if (!selectedThread && candidateCtid != 0 &&
+                        candidateCpu != 0) {
+                        selectedThread = candidate;
+                        selectedPrev = previous;
+                        selectedIndex = index;
+                        break;
+                    }
+                } else {
+                    RCLog(logger,
+                          @"RC DUO THREAD_SCAN index=%u ptr=0x%016llx unreadable=%@",
+                          index, candidate,
+                          fieldError.localizedDescription ?: @"unknown");
+                }
+                previous = candidate;
+            }
+            if (selectedThread) {
+                targetThread = selectedThread;
+                targetExpectedPrev = selectedPrev;
+                RCLog(logger,
+                      @"RC DUO THREAD_SELECT index=%u ptr=0x%016llx reason=on-cpu",
+                      selectedIndex, selectedThread);
+            } else {
+                RCLog(logger,
+                      @"RC DUO THREAD_SELECT index=1 ptr=0x%016llx reason=fallback-second-no-on-cpu",
+                      secondThread);
+            }
+        }
     }
     if (!RCReadPointer(targetThread + o->thread_t_tro, &targetTro,
                        &operationError, @"SpringBoard thread_ro") ||

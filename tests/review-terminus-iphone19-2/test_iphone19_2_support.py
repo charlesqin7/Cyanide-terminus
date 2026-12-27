@@ -14,6 +14,9 @@ OFFSETS = (ROOT / "Cyanide/kexploit/offsets.m").read_text(encoding="utf-8")
 BACKEND = (ROOT / "Cyanide/kexploit/terminus_backend.m").read_text(encoding="utf-8")
 PROFILE = (ROOT / "Cyanide/terminus/sources/krw/target_profile.m").read_text(encoding="utf-8")
 REMOTE = (ROOT / "Cyanide/terminus/sources/krw/offsets_24a94425.h").read_text(encoding="utf-8")
+REMOTE_IMPL = (ROOT / "Cyanide/terminus/sources/krw/duo_milestone.m").read_text(encoding="utf-8")
+WORKER = (ROOT / "Cyanide/terminus/sources/krw/duo_worker_io.m").read_text(encoding="utf-8")
+SELFTEST = (ROOT / "Cyanide/kexploit/terminus_duo_selftest.m").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 # Exact machine/build admission and the matching Terminus profile.
@@ -71,5 +74,17 @@ for value in ("0x420", "0x4f8", "0x448", "0x43c"):
     assert value not in a20
 
 assert "iPhone 18 Pro (`iPhone19,2`)" in README
+
+# iPhone19,2 general-session diagnostics must reach the user-visible live log.
+assert "log_user" in SELFTEST
+assert "TerminusDuoLogger(), &error" in SELFTEST
+assert "fprintf(stderr" not in WORKER
+assert "log_user(\n" in WORKER
+
+# The A20 general session must not rely on a possibly sleeping second thread.
+assert "KRWDuoRemoteCallTarget24A446" in REMOTE_IMPL
+assert "RC DUO THREAD_SCAN" in REMOTE_IMPL
+assert "thread_machine_cpu_data" in REMOTE_IMPL
+assert "reason=fallback-second-no-on-cpu" in REMOTE_IMPL
 
 print("iPhone19,2 / 24A446 support contract: PASS")
