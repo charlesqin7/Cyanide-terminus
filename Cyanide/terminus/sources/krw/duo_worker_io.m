@@ -23,9 +23,11 @@ static void RCWorkerLog(const char *fmt, ...)
 
 static void RCWorkerLog(const char *fmt, ...) {
     // Worker reads/writes happen in tight bursts. Keep the detailed trace
-    // available through the existing verbose-logging switch, but do not
+    // available through Settings -> Launch Options -> Verbose logging, but do not
     // write megabytes to live.log (and perturb ANE timing) during normal use.
-    if (!fmt || !log_verbose_enabled()) return;
+    if (!fmt ||
+        ![[NSUserDefaults standardUserDefaults]
+            boolForKey:@"VerboseLoggingEnabled"]) return;
     char buffer[2048];
     va_list args;
     va_start(args, fmt);

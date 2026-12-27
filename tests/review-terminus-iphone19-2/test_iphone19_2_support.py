@@ -119,8 +119,9 @@ assert "off_vm_map_header_nentries = 0x28;" in OFFSETS
 
 # High-volume Duo/worker tracing is opt-in through verbose logging.
 assert "TerminusDuoLineIsHighFrequency" in SELFTEST
-assert "log_verbose_enabled()" in SELFTEST
+assert '"VerboseLoggingEnabled"' in SELFTEST
 assert "static void RCWorkerLog" in WORKER
+assert '"VerboseLoggingEnabled"' in WORKER
 assert WORKER.count("log_user(") == 1
 
 print("iPhone19,2 / 24A446 support contract: PASS")
