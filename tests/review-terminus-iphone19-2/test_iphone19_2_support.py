@@ -119,6 +119,14 @@ assert "norm >> 40" in KRW_HEADER
 assert "kread_ptr(proc + off_proc_p_list_le_next)" in KUTILS
 assert "kread_ptr(proc + off_proc_p_list_le_prev)" in KUTILS
 
+# The fork-only thread tag cache and the xpaci() tag special-case were removed
+# in favour of the upstream per-granule restoration above. They must not creep
+# back in as a substitute for RCRestoreMTETag/kptr_strip.
+assert "RCRetagThreadPointer" not in REMOTE_IMPL
+assert "gRCDuoLocalThreadTag" not in REMOTE_IMPL
+assert "gRCDuoTargetThreadTag" not in REMOTE_IMPL
+assert "(a & 0xF0FFFF0000000000ULL) == 0xF0FFFE0000000000ULL" not in XPACI
+
 # Session lifecycle: do not hold the global host_statistics cache while idle,
 # close the worker read session after a short idle window, and clear the
 # SpringBoard exception action before returning from a session.
