@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """StatBar, NSBar and NiceBar Lite use transparent, native-adaptive text.
 
-The active SpringBoard status bar is the source of truth for Auto mode. The
-settings fallback is shared by all three overlays, and no overlay may paint the
-old solid black capsule behind its label.
+The foreground App's scene status bar is the source of truth for Auto mode,
+separately from SpringBoard's own Home/Lock bar. The settings fallback is
+shared by all three overlays, and no overlay may paint the old solid black
+capsule behind its label.
 """
 import re
 from pathlib import Path
@@ -31,9 +32,12 @@ def body(text, signature):
         pos = start + len(signature)
 
 
-# Shared policy: Auto reads the live clock label from SpringBoard's embedded
-# status-bar manager, then falls back through style requests, status-bar
-# attributes, traits and UIStatusBarManager. Manual modes are overrides.
+# Shared policy: Auto first reads the foreground App scene's effective status
+# bar style request (the same request SBDeviceApplicationSceneViewController
+# applies to the App's own native status bar). Without a foreground App, or if
+# the App style cannot be resolved, it falls back through SpringBoard's own
+# status-bar manager, its live clock label, style requests, attributes, traits
+# and UIStatusBarManager. Manual modes are overrides.
 assert "StatusBarTextColorAuto = 0" in HELPER_H
 assert "StatusBarTextColorWhite = 1" in HELPER_H
 assert "StatusBarTextColorBlack = 2" in HELPER_H
@@ -88,6 +92,56 @@ assert "SBTextToneWhite = 1" in HELPER and "SBTextToneBlack = 2" in HELPER
 assert "style == 1" in HELPER and "style == 2 || style == 3" in HELPER
 assert "atomic_compare_exchange_strong_explicit" in HELPER
 assert "auto poll #%lu tone=%s source=%s" in HELPER
+
+# The foreground App's status bar is separate from SpringBoard's own bar. Its
+# effective style request must be tried before the Home/Lock fallback.
+assert "SBAdaptiveProbe" in HELPER
+assert "sb_tone_from_foreground_app" in HELPER
+assert 'r_responds_main(scene, "sceneManager")' in HELPER
+assert 'r_ivar_value(app, "_sceneManager")' in HELPER
+assert '"_externalForegroundApplicationSceneHandles"' in HELPER
+assert 'r_responds_main(handle, "isEffectivelyForeground")' in HELPER
+assert 'r_ivar_value(handle, "_isEffectivelyForeground")' in HELPER
+assert 'r_msg2_main_retained(source, "immutableSet")' in HELPER
+assert 'r_msg2_main_retained(immutable, "allObjects")' in HELPER
+assert "r_array_items_of_class(handles, 0, handleList, 16)" in HELPER
+assert "sb_read_style_value" in HELPER
+assert "sb_probe_read_bundle_id" in HELPER
+assert "r_read_nsstring(identifier, probe->bundle" in HELPER
+assert "sb_format_probe" in HELPER
+assert '" handles=%d fg=%d req=%d reqColor=%d resolved=%lld reqStyle=%lld"' in HELPER
+assert '" handle=%lld provider=%d providerStyle=%lld bid=%s stage=%s"' in HELPER
+
+RESOLVE = body(HELPER, "uint64_t statusbar_text_color_for_mode(")
+assert "SBAdaptiveProbe probe;" in RESOLVE
+assert RESOLVE.index("sb_tone_from_foreground_app(&source, &probe)") < RESOLVE.index(
+    "const uint64_t manager = sb_status_bar_manager()"
+)
+assert "sb_format_probe(&probe, probeText, sizeof(probeText))" in RESOLVE
+assert 'log_user("[STATUSBAR] text color %s (mode=%s source=%s)%s\\n"' in RESOLVE
+assert 'log_user("[STATUSBAR] auto poll #%lu tone=%s source=%s%s\\n"' in RESOLVE
+
+APP_STYLE = body(HELPER, "static SBTextTone sb_tone_from_foreground_app(")
+assert APP_STYLE.index('"currentEffectiveStatusBarStyleRequest"') < APP_STYLE.index(
+    '"currentStatusBarStyle"'
+) < APP_STYLE.index('"statusBarStateProvider"')
+assert APP_STYLE.index('"foregroundColor"') < APP_STYLE.index(
+    'sb_read_style_value(request, "resolvedStyle"'
+)
+assert 'sb_read_style_value(request, "resolvedStyle"' in APP_STYLE
+assert 'sb_read_style_value(request, "style"' in APP_STYLE
+assert 'sb_read_style_value(provider, "statusBarStyle"' in APP_STYLE
+for app_source in (
+    '"statusbar-app-color"',
+    '"statusbar-app-style"',
+    '"statusbar-app-status"',
+    '"statusbar-app-provider"',
+):
+    assert app_source in APP_STYLE, app_source
+assert 'probe->stage = "ok"' in APP_STYLE
+assert "r_release(request)" in APP_STYLE
+assert "r_release(provider)" in APP_STYLE
+assert "r_release(handles)" in APP_STYLE
 
 # NiceBar Lite: the text color is resolved on every live tick, while the label
 # itself is transparent with no border.
