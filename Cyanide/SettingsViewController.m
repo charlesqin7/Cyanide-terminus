@@ -7707,6 +7707,8 @@ static void settings_terminus_background_cpu_guard_tick(
 {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        uint64_t nextStartNs = windowStartNs;
+        uint64_t nextCpuNs = windowCpuNs;
         if (atomic_load(&g_terminus_background_cpu_guard_generation) != generation ||
             !g_app_in_background) return;
         if (!settings_terminus_local_carrier_active() ||
@@ -7714,17 +7716,17 @@ static void settings_terminus_background_cpu_guard_tick(
 
         uint64_t cpuNs = 0;
         if (procmgr_stats(getpid(), NULL, &cpuNs) != 0) {
-            settings_terminus_background_cpu_guard_tick(generation, windowStartNs,
-                                                        windowCpuNs);
+            settings_terminus_background_cpu_guard_tick(generation, nextStartNs,
+                                                        nextCpuNs);
             return;
         }
         const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (windowStartNs == 0 || windowCpuNs == 0 || cpuNs < windowCpuNs) {
-            windowStartNs = nowNs;
-            windowCpuNs = cpuNs;
+        if (nextStartNs == 0 || nextCpuNs == 0 || cpuNs < nextCpuNs) {
+            nextStartNs = nowNs;
+            nextCpuNs = cpuNs;
         } else {
-            const uint64_t wallNs = nowNs - windowStartNs;
-            const uint64_t usedNs = cpuNs - windowCpuNs;
+            const uint64_t wallNs = nowNs - nextStartNs;
+            const uint64_t usedNs = cpuNs - nextCpuNs;
             if (wallNs >= 12ULL * NSEC_PER_SEC) {
                 const double fraction = (double)usedNs / (double)wallNs;
                 if (fraction >= 0.55) {
@@ -7741,12 +7743,12 @@ static void settings_terminus_background_cpu_guard_tick(
                 }
             }
             if (wallNs >= 60ULL * NSEC_PER_SEC) {
-                windowStartNs = nowNs;
-                windowCpuNs = cpuNs;
+                nextStartNs = nowNs;
+                nextCpuNs = cpuNs;
             }
         }
-        settings_terminus_background_cpu_guard_tick(generation, windowStartNs,
-                                                    windowCpuNs);
+        settings_terminus_background_cpu_guard_tick(generation, nextStartNs,
+                                                    nextCpuNs);
     });
 }
 
