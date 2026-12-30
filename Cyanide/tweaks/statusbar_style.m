@@ -85,7 +85,7 @@ static SBTextTone sb_tone_from_style(long long style)
 static SBTextTone sb_tone_from_color(uint64_t color)
 {
     if (!r_is_objc_ptr(color)) return SBTextToneUnknown;
-    uint64_t scratch = r_dlsym_call(R_TIMEOUT, "malloc", 32, 0, 0, 0, 0, 0, 0);
+    uint64_t scratch = r_dlsym_call(R_TIMEOUT, "malloc", 32, 0, 0, 0, 0, 0, 0, 0);
     if (!scratch) return SBTextToneUnknown;
 
     double rgba[4] = { 0.0, 0.0, 0.0, 0.0 };
