@@ -39,12 +39,16 @@ enter = body("void settings_application_did_enter_background(void)")
 entered = enter.index('settings_terminus_background_safety_cleanup("entered background");')
 assert entered < enter.index("settings_arm_terminus_live_duo_session();")
 assert re.search(r'settings_terminus_background_safety_cleanup\("entered background"\);\s*return;', enter)
+assert "if (!settings_background_live_tweaks_active())" in enter
+assert enter.index("settings_terminus_background_cpu_guard_start();") < enter.index("settings_arm_terminus_live_duo_session();")
 
 screen = body("static void settings_krw_follow_screen_transition(void)")
 assert 'settings_terminus_background_safety_cleanup("screen asleep");' in screen
+assert "if (settings_background_live_tweaks_active()) return;" in screen
 
 detach = body("void settings_detach_krw_for_background(void)")
 assert 'settings_terminus_background_safety_cleanup("background");' in detach
+assert "if (settings_background_live_tweaks_active()) return;" in detach
 
 term = body("void settings_best_effort_termination_cleanup(const char *reason)")
 skipped = term[term.index("if (!locked)"):]

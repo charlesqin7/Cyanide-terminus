@@ -9014,6 +9014,17 @@ enum {
  * as it did with thread_terminate.
  */
 __attribute__((always_inline))
+static inline void RCDuoCoopWaitSlice(void) {
+    register uint64_t x0 __asm__("x0") = 0;
+    register uint64_t x1 __asm__("x1") = 2;     /* SWITCH_OPTION_WAIT */
+    register uint64_t x2 __asm__("x2") = 5;     /* ms */
+    register int64_t x16 __asm__("x16") = -61;  /* thread_switch */
+    __asm__ volatile("svc #0x80"
+        : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x16)
+        : : "x17", "cc", "memory");
+}
+
+__attribute__((always_inline))
 static inline void RCDuoCoopCheckStop(RCDuoCoopPACContext *context) {
     const int phase = atomic_load_explicit(&context->phase,
                                            memory_order_acquire);
@@ -9311,7 +9322,7 @@ static void *RCDuoRunningPACProbeThread(void *rawContext) {
                           memory_order_relaxed);
     atomic_store_explicit(&context->phase, 1, memory_order_release);
     while (atomic_load_explicit(&context->phase, memory_order_acquire) < 2)
-        __asm__ volatile("yield");
+        RCDuoCoopWaitSlice();
     uint64_t value = UINT64_C(0x401);
     uint64_t modifier = UINT64_C(0x7481000000000000);
     __asm__ volatile(
@@ -9325,7 +9336,7 @@ static void *RCDuoRunningPACProbeThread(void *rawContext) {
     atomic_store_explicit(&context->signedValue, value,
                           memory_order_relaxed);
     atomic_store_explicit(&context->phase, 3, memory_order_release);
-    for (;;) __asm__ volatile("yield");
+    for (;;) RCDuoCoopWaitSlice();
 }
 
 static BOOL RCRunningPACProbe(uint64_t selfTask, uint64_t ropKey,
@@ -9415,7 +9426,7 @@ static void *RCDuoCooperativePACThread(void *rawContext) {
         while (atomic_load_explicit(&context->phase,
                                     memory_order_acquire) != 2) {
             RCDuoCoopCheckStop(context);
-            __asm__ volatile("yield");
+            RCDuoCoopWaitSlice();
         }
         uint64_t first = atomic_load_explicit(&context->first,
                                                memory_order_relaxed);
@@ -9450,8 +9461,9 @@ static void *RCDuoCooperativePACThread(void *rawContext) {
         }
         atomic_store_explicit(&context->phase, 3, memory_order_release);
         while (atomic_load_explicit(&context->phase,
-                                    memory_order_acquire) == 3)
-            __asm__ volatile("yield");
+                                    memory_order_acquire) == 3) {
+            RCDuoCoopWaitSlice();
+        }
     }
 }
 
@@ -11318,11 +11330,11 @@ static BOOL RCDuoGeneralReleaseHold(
                 ok = RC_RELEASE_MSG(queue, "addOperation:", 1, operation, NULL);
         }
         const BOOL probing = operation && queue;
-        BOOL served = NO, returnedEarly = NO;
+        BOOL served = NO;
         double ran = 0;
         int tries = 0;
-        while (ok && !served && !returnedEarly &&
-               tries < RCDuoHoldReleaseTries) {
+        int early = 0;
+        while (ok && !served && tries < RCDuoHoldReleaseTries) {
             const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             ok = RCDuoRemotePhasePause(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
@@ -11334,8 +11346,11 @@ static BOOL RCDuoGeneralReleaseHold(
             ran += part;
             tries++;
             /* A run loop that returned at once served nothing. */
-            returnedEarly = part < RCDuoHoldReleaseSeconds / 2.0;
-            if (!ok || returnedEarly) break;
+            if (!ok) break;
+            if (part < RCDuoHoldReleaseSeconds / 2.0) {
+                early++;
+                continue;
+            }
             served = YES;
             if (probing) {
                 uint64_t finished = 0;
@@ -11348,10 +11363,17 @@ static BOOL RCDuoGeneralReleaseHold(
 #undef RC_RELEASE_MSG
         gRCDuoHoldLimitActive = YES;
         if (!ok) return NO;
-        release->usable = served;
+        // Only a full run-loop slice that still could not finish the main
+        // queue probe proves the main thread is wedged. Early returns happen
+        // during normal UIKit transitions (including backgrounding); keep
+        // the pump usable and retry the release instead of poisoning the
+        // session until the 45 s hold limit.
+        const BOOL onlyEarlyReturns = tries > 0 && early == tries;
+        release->usable = served || onlyEarlyReturns;
         RCLog(logger,
-              @"RC DUO GENERAL_RELEASE held_s=%.1f ran_s=%.1f tries=%d probe=%d served=%d",
-              held, ran, tries, probing, served);
+              @"RC DUO GENERAL_RELEASE held_s=%.1f ran_s=%.1f tries=%d "
+               "early=%d probe=%d served=%d usable=%d",
+              held, ran, tries, early, probing, served, release->usable);
         /* Not served: the time held keeps counting towards the limit. */
         if (served) gRCDuoHeldSinceNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         return YES;

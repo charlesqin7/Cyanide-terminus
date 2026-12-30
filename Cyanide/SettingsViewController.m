@@ -1915,6 +1915,9 @@ static void settings_request_all_live_loops_stop(const char *reason);
 static void settings_clear_hide_home_bar_respring_pending(void);
 static BOOL settings_terminus_local_carrier_active(void);
 static void settings_terminus_background_safety_cleanup(const char *reason);
+static BOOL settings_background_live_tweaks_active(void);
+static void settings_terminus_background_cpu_guard_start(void);
+static void settings_terminus_background_cpu_guard_cancel(void);
 
 static BOOL settings_should_log_statbar_tick(NSUInteger tick) {
     // One-shot: log the very first tick so the user can see the loop took
@@ -2162,6 +2165,11 @@ static void settings_krw_follow_screen_transition(void)
         // detach only parked/exited the primitive and left the carrier live;
         // do the full safe close whenever the screen goes to sleep.
         if (settings_terminus_local_carrier_active()) {
+            // A live loop is a foreground/background feature: keep the session
+            // and carrier installed while screen sleep is only a lock. The
+            // cooperative signer no longer burns a core, and the background
+            // CPU guard stops the loop safely if another thread runs hot.
+            if (settings_background_live_tweaks_active()) return;
             settings_terminus_background_safety_cleanup("screen asleep");
             return;
         }
@@ -4222,6 +4230,11 @@ static void settings_install_terminus_helper_for_background(void)
 void settings_detach_krw_for_background(void)
 {
     if (settings_terminus_local_carrier_active()) {
+        // A live tweak keeps the target session and socket carrier in-process
+        // while the app is backgrounded. The signer spin is fixed, so the
+        // loop can refresh the status bar without tripping runningboardd's
+        // background CPU limit. Without a live loop, close everything.
+        if (settings_background_live_tweaks_active()) return;
         settings_terminus_background_safety_cleanup("background");
         return;
     }
@@ -7673,6 +7686,85 @@ static void settings_terminus_background_safety_cleanup(const char *reason)
     });
 }
 
+// True while a live-loop tweak actually needs its SpringBoard target session.
+// Durable one-shot patches do not: they have cleanupOnTermination == NO and
+// keep working after the local session and carrier are closed.
+static BOOL settings_background_live_tweaks_active(void)
+{
+    return g_springboard_rc_ready &&
+           settings_has_persistent_springboard_remote_call_user();
+}
+
+// Safety net for the runningboardd background CPU limit (80% of one core over
+// 60 s). The cooperative PAC signer is fixed to sleep when idle, so the normal
+// background loop costs very little. If some other path still runs hot, close
+// the carrier cleanly before iOS issues the SIGKILL that would leave the
+// socket queue corrupted. The status-bar overlays stay visible.
+static _Atomic uint64_t g_terminus_background_cpu_guard_generation = 0;
+
+static void settings_terminus_background_cpu_guard_tick(
+    uint64_t generation, uint64_t windowStartNs, uint64_t windowCpuNs)
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (atomic_load(&g_terminus_background_cpu_guard_generation) != generation ||
+            !g_app_in_background) return;
+        if (!settings_terminus_local_carrier_active() ||
+            !settings_background_live_tweaks_active()) return;
+
+        uint64_t cpuNs = 0;
+        if (procmgr_stats(getpid(), NULL, &cpuNs) != 0) {
+            settings_terminus_background_cpu_guard_tick(generation, windowStartNs,
+                                                        windowCpuNs);
+            return;
+        }
+        const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (windowStartNs == 0 || windowCpuNs == 0 || cpuNs < windowCpuNs) {
+            windowStartNs = nowNs;
+            windowCpuNs = cpuNs;
+        } else {
+            const uint64_t wallNs = nowNs - windowStartNs;
+            const uint64_t usedNs = cpuNs - windowCpuNs;
+            if (wallNs >= 12ULL * NSEC_PER_SEC) {
+                const double fraction = (double)usedNs / (double)wallNs;
+                if (fraction >= 0.55) {
+                    if (!g_app_in_background) return;
+                    printf("[SETTINGS] Terminus CPU guard: %.0f%% of a core over "
+                           "%.0fs in background — stopping live tweaks safely\n",
+                           fraction * 100.0, wallNs / 1e9);
+                    log_user("[WARN] Background CPU too high (%.0f%% of one core); "
+                             "pausing live tweaks before iOS can terminate Cyanide.\n",
+                             fraction * 100.0);
+                    atomic_fetch_add(&g_terminus_background_cpu_guard_generation, 1);
+                    settings_terminus_background_safety_cleanup("background CPU guard");
+                    return;
+                }
+            }
+            if (wallNs >= 60ULL * NSEC_PER_SEC) {
+                windowStartNs = nowNs;
+                windowCpuNs = cpuNs;
+            }
+        }
+        settings_terminus_background_cpu_guard_tick(generation, windowStartNs,
+                                                    windowCpuNs);
+    });
+}
+
+static void settings_terminus_background_cpu_guard_start(void)
+{
+    const uint64_t generation =
+        atomic_fetch_add(&g_terminus_background_cpu_guard_generation, 1) + 1;
+    uint64_t cpuNs = 0;
+    if (procmgr_stats(getpid(), NULL, &cpuNs) != 0) cpuNs = 0;
+    settings_terminus_background_cpu_guard_tick(
+        generation, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), cpuNs);
+}
+
+static void settings_terminus_background_cpu_guard_cancel(void)
+{
+    atomic_fetch_add(&g_terminus_background_cpu_guard_generation, 1);
+}
+
 // The local Duo session traps SpringBoard's main thread. A session that stays
 // open for a live tweak lets that thread run the main run loop between remote
 // calls. That matters with Cyanide in front too: SpringBoard handles the Home
@@ -7779,13 +7871,21 @@ void settings_application_did_enter_background(void)
 
     if (settings_cleanup_in_progress()) return;
 
-    // iOS 27 Terminus: never keep the local socket carrier across the
-    // background transition. The old path armed Keep Alive/background live
-    // calls here and only closed when idle, so a killed process left the
-    // patched socket queue behind and panicked in sbflush.
+    // iOS 27 Terminus: with no live loop, close the local socket carrier now.
+    // With a live loop, keep it and the Duo session: the cooperative-signer
+    // CPU spin fix lets the background loop run without the runningboardd
+    // kill that used to close the socket under the carrier.
     if (settings_terminus_local_carrier_active()) {
-        settings_terminus_background_safety_cleanup("entered background");
-        return;
+        if (!settings_background_live_tweaks_active()) {
+            settings_terminus_background_safety_cleanup("entered background");
+            return;
+        }
+        // Keep the live loop and its socket carrier: the cooperative signer
+        // fix removes the background CPU spin that used to make iOS kill the
+        // app after ~49 s. The normal path below arms Keep Alive and
+        // background live calls for the loop, and the CPU guard is a safe
+        // fallback if any other thread runs hot.
+        settings_terminus_background_cpu_guard_start();
     }
 
     settings_arm_terminus_live_duo_session();
@@ -7886,6 +7986,7 @@ void settings_application_will_enter_foreground(void)
     // gate is a lifecycle fact, not a foreground-work item: open it (and
     // clear the background flag) unconditionally, then gate the rest.
     g_app_in_background = 0;
+    settings_terminus_background_cpu_guard_cancel();
     settings_terminus_live_pump_refresh();
     // Round 35: open the activation settle window — a fresh SpringBoard hijack
     // defers until it elapses (runningboardd task_policy_set ABBA avoidance).
