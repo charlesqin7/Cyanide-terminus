@@ -9,9 +9,13 @@
 #define statbar_h
 
 #import <stdbool.h>
+#import "statusbar_style.h"
 
-bool statbar_apply(bool celsius, bool showNet, bool showCPU, bool showLabels, bool networkOnly);
-bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU, bool showLabels, bool networkOnly);
+bool statbar_apply(bool celsius, bool showNet, bool showCPU, bool showLabels,
+                   bool networkOnly, StatusBarTextColorMode textColorMode);
+bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU,
+                              bool showLabels, bool networkOnly,
+                              StatusBarTextColorMode textColorMode);
 bool statbar_stop_in_session(void);
 void statbar_forget_remote_state(void);
 

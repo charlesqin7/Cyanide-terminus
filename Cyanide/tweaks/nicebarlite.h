@@ -58,6 +58,7 @@ typedef struct {
 typedef struct {
     NiceBarLiteSlotConfig slots[NiceBarLiteSlotCount];
     bool celsius;
+    int textColorMode;
     uint32_t updateMask;
     double topSideInsetOffset;
     double bottomSideInsetOffset;

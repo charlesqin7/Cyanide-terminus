@@ -282,6 +282,12 @@ SpringBoard and related daemons to break things on other releases.
 
 ### Status Bar
 
+StatBar, NSBar, and NiceBar Lite draw text directly over the wallpaper without a
+backing capsule. Their foreground follows the current native status bar's
+resolved light or dark style, so it updates with the wallpaper or foreground
+app. Each status-bar settings page also offers an explicit Auto, White, or Black
+text-color override shared by all three overlays.
+
 - **StatBar**: battery temperature and free-RAM overlay anchored to the
   SpringBoard status bar, with optional C/F and network-speed display.
 - **NSBar**: compact live download/upload speed overlay for the status bar,

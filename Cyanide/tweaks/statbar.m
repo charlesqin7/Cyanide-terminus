@@ -664,6 +664,22 @@ static uint64_t statbar_overlay_font(void)
                            NULL, 0);
 }
 
+static uint64_t statbar_clear_color(void)
+{
+    uint64_t UIColor = r_class("UIColor");
+    if (!r_is_objc_ptr(UIColor)) return 0;
+    return r_msg2_main(UIColor, "clearColor", 0, 0, 0, 0);
+}
+
+static void statbar_apply_text_color(uint64_t label, StatusBarTextColorMode mode)
+{
+    if (!r_is_objc_ptr(label)) return;
+    uint64_t color = statusbar_text_color_for_mode(mode);
+    if (r_is_objc_ptr(color)) {
+        r_msg2_main(label, "setTextColor:", color, 0, 0, 0);
+    }
+}
+
 static void statbar_apply_overlay_style(uint64_t label)
 {
     if (!r_is_objc_ptr(label)) return;
@@ -673,11 +689,9 @@ static void statbar_apply_overlay_style(uint64_t label)
         r_msg2_main(label, "setFont:", font, 0, 0, 0);
     }
 
-    uint64_t layer = r_msg2_main(label, "layer", 0, 0, 0, 0);
-    if (r_is_objc_ptr(layer)) {
-        double radius = kStatBarWinH / 2.0;
-        r_send_double_main(layer, "setCornerRadius:", radius);
-        r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
+    uint64_t clear = statbar_clear_color();
+    if (r_is_objc_ptr(clear)) {
+        r_msg2_main(label, "setBackgroundColor:", clear, 0, 0, 0);
     }
 }
 
@@ -717,7 +731,9 @@ static bool statbar_apply_overlay_layout(uint64_t win, uint64_t label,
     return ok;
 }
 
-static bool statbar_install_overlay(NSString *text, bool showNet, bool showCPU, bool showLabels)
+static bool statbar_install_overlay(NSString *text, bool showNet, bool showCPU,
+                                    bool showLabels,
+                                    StatusBarTextColorMode textColorMode)
 {
     if (statbar_should_log_tick())
         printf("[STATBAR] overlay: entry (dedicated UIWindow)\n");
@@ -731,6 +747,7 @@ static bool statbar_install_overlay(NSString *text, bool showNet, bool showCPU, 
         bool ok = statbar_set_text_fast(gStatBarOverlayLabel, textObj);
         statbar_release_remote_obj(textObj);
         if (ok) {
+            statbar_apply_text_color(gStatBarOverlayLabel, textColorMode);
             statbar_apply_overlay_layout(gStatBarOverlayWindow, gStatBarOverlayLabel, showNet, showCPU, showLabels);
             if (statbar_should_log_tick())
                 printf("[STATBAR] overlay: fast cached text updated\n");
@@ -773,6 +790,7 @@ static bool statbar_install_overlay(NSString *text, bool showNet, bool showCPU, 
             gStatBarOverlayWindow = cachedWin;
             gStatBarOverlayLabel = cachedLabel;
             statbar_set_text_fast(cachedLabel, textObj);
+            statbar_apply_text_color(cachedLabel, textColorMode);
             statbar_apply_overlay_layout(cachedWin, cachedLabel, showNet, showCPU, showLabels);
             r_msg2_main(cachedWin, "setHidden:", 0, 0, 0, 0);
             statbar_release_remote_obj(textObj);
@@ -830,14 +848,8 @@ static bool statbar_install_overlay(NSString *text, bool showNet, bool showCPU, 
     r_msg2_main(label, "setTextAlignment:", 1, 0, 0, 0);
     r_msg2_main(label, "setNumberOfLines:", 1, 0, 0, 0);
 
-    if (r_is_objc_ptr(UIColor)) {
-        uint64_t black = r_msg2_main(UIColor, "blackColor", 0, 0, 0, 0);
-        uint64_t white = r_msg2_main(UIColor, "whiteColor", 0, 0, 0, 0);
-        if (r_is_objc_ptr(black)) r_msg2_main(label, "setBackgroundColor:", black, 0, 0, 0);
-        if (r_is_objc_ptr(white)) r_msg2_main(label, "setTextColor:", white, 0, 0, 0);
-    }
-
     statbar_apply_overlay_layout(win, label, showNet, showCPU, showLabels);
+    statbar_apply_text_color(label, textColorMode);
     r_msg2_main(win, "addSubview:", label, 0, 0, 0);
     r_msg2_main(win, "setHidden:", 0, 0, 0, 0);
     r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", app, assocKey, win, 1, 0, 0, 0, 0);
@@ -911,7 +923,9 @@ recurse: {
     }
 }
 
-bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU, bool showLabels, bool networkOnly)
+bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU,
+                              bool showLabels, bool networkOnly,
+                              StatusBarTextColorMode textColorMode)
 {
     gStatBarApplyTick++;
     bool effectiveShowNet = showNet || networkOnly;
@@ -923,17 +937,20 @@ bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU, bool sho
                text.UTF8String, celsius, showNet, showCPU, showLabels, networkOnly, gStatBarApplyTick);
     }
 
-    return statbar_install_overlay(text, effectiveShowNet, effectiveShowCPU, effectiveShowLabels);
+    return statbar_install_overlay(text, effectiveShowNet, effectiveShowCPU,
+                                   effectiveShowLabels, textColorMode);
 }
 
-bool statbar_apply(bool celsius, bool showNet, bool showCPU, bool showLabels, bool networkOnly)
+bool statbar_apply(bool celsius, bool showNet, bool showCPU, bool showLabels,
+                   bool networkOnly, StatusBarTextColorMode textColorMode)
 {
     if (init_remote_call("SpringBoard", false) != 0) {
         printf("[STATBAR] init_remote_call(SpringBoard) failed\n");
         return false;
     }
 
-    bool ok = statbar_apply_in_session(celsius, showNet, showCPU, showLabels, networkOnly);
+    bool ok = statbar_apply_in_session(celsius, showNet, showCPU, showLabels,
+                                       networkOnly, textColorMode);
     destroy_remote_call();
     return ok;
 }

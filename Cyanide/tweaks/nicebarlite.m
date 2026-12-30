@@ -6,6 +6,7 @@
 
 #import "nicebarlite.h"
 #import "nicebarlite_traffic_counter.h"
+#import "statusbar_style.h"
 #import "remote_objc.h"
 #import "../TaskRop/RemoteCall.h"
 #import "../LogTextView.h"
@@ -66,9 +67,6 @@ static const double kNBLDynamicIslandExtraY = 4.0;
 static const double kNBLTextHPad = 6.0;
 static const double kNBLMinWidth = 34.0;
 static const double kNBLNetworkWidth = 91.0;
-static const double kNBLCornerRadius = 6.0;
-static const double kNBLPillFillAlpha = 0.92;
-static const double kNBLPillBorderAlpha = 0.42;
 static const uint64_t kNBLPillTagBase = 99640;
 
 // Manually flip to true when collecting detailed NiceBar Lite timing logs.
@@ -99,11 +97,6 @@ static uint64_t gNBLUIVisualEffectViewClass = 0;
 static uint64_t gNBLUIBlurEffectClass = 0;
 static uint64_t gNBLUIFontClass = 0;
 static uint64_t gNBLUIColorClass = 0;
-static uint64_t gNBLBlackColor = 0;
-static uint64_t gNBLWhiteColor = 0;
-static uint64_t gNBLTextColor = 0;
-static uint64_t gNBLFillColor = 0;
-static uint64_t gNBLBorderColor = 0;
 static uint64_t gNBLClearColor = 0;
 static uint64_t gNBLFontNormal = 0;
 static uint64_t gNBLFontTop = 0;
@@ -1188,57 +1181,15 @@ static bool nbl_set_text_fast(uint64_t label, uint64_t textObj)
     return r_last_main_ok();
 }
 
-static uint64_t nbl_status_text_color(void)
+static uint64_t nbl_clear_color(void)
 {
     if (!r_is_objc_ptr(gNBLUIColorClass)) gNBLUIColorClass = r_class("UIColor");
     if (!r_is_objc_ptr(gNBLUIColorClass)) return 0;
-    if (!r_is_objc_ptr(gNBLTextColor)) {
-        double white = 1.0;
-        double alpha = 0.96;
-        gNBLTextColor = r_msg2_main_raw(gNBLUIColorClass, "colorWithWhite:alpha:",
-                                        &white, sizeof(white),
-                                        &alpha, sizeof(alpha),
-                                        NULL, 0, NULL, 0);
+    if (!r_is_objc_ptr(gNBLClearColor)) {
+        gNBLClearColor = r_msg2_main(gNBLUIColorClass, "clearColor",
+                                     0, 0, 0, 0);
     }
-    if (r_is_objc_ptr(gNBLTextColor)) return gNBLTextColor;
-    if (!r_is_objc_ptr(gNBLWhiteColor)) {
-        gNBLWhiteColor = r_msg2_main(gNBLUIColorClass, "whiteColor", 0, 0, 0, 0);
-    }
-    return gNBLWhiteColor;
-}
-
-static uint64_t nbl_pill_fill_color(void)
-{
-    if (!r_is_objc_ptr(gNBLUIColorClass)) gNBLUIColorClass = r_class("UIColor");
-    if (!r_is_objc_ptr(gNBLUIColorClass)) return 0;
-    if (!r_is_objc_ptr(gNBLFillColor)) {
-        double white = 0.0;
-        double alpha = kNBLPillFillAlpha;
-        gNBLFillColor = r_msg2_main_raw(gNBLUIColorClass, "colorWithWhite:alpha:",
-                                        &white, sizeof(white),
-                                        &alpha, sizeof(alpha),
-                                        NULL, 0, NULL, 0);
-    }
-    if (r_is_objc_ptr(gNBLFillColor)) return gNBLFillColor;
-    if (!r_is_objc_ptr(gNBLBlackColor)) {
-        gNBLBlackColor = r_msg2_main(gNBLUIColorClass, "blackColor", 0, 0, 0, 0);
-    }
-    return gNBLBlackColor;
-}
-
-static uint64_t nbl_pill_border_color(void)
-{
-    if (!r_is_objc_ptr(gNBLUIColorClass)) gNBLUIColorClass = r_class("UIColor");
-    if (!r_is_objc_ptr(gNBLUIColorClass)) return 0;
-    if (!r_is_objc_ptr(gNBLBorderColor)) {
-        double white = 0.72;
-        double alpha = kNBLPillBorderAlpha;
-        gNBLBorderColor = r_msg2_main_raw(gNBLUIColorClass, "colorWithWhite:alpha:",
-                                          &white, sizeof(white),
-                                          &alpha, sizeof(alpha),
-                                          NULL, 0, NULL, 0);
-    }
-    return gNBLBorderColor;
+    return gNBLClearColor;
 }
 
 static double nbl_font_size_for_slot(NiceBarLiteSlot slot)
@@ -1283,34 +1234,18 @@ static void nbl_apply_label_style(uint64_t label, NiceBarLiteSlot slot)
         if (r_is_objc_ptr(*fontCache)) r_msg2_main(label, "setFont:", *fontCache, 0, 0, 0);
     }
 
-    uint64_t color = nbl_status_text_color();
-    if (r_is_objc_ptr(color)) r_msg2_main(label, "setTextColor:", color, 0, 0, 0);
-    uint64_t fill = nbl_pill_fill_color();
-    if (r_is_objc_ptr(fill)) r_msg2_main(label, "setBackgroundColor:", fill, 0, 0, 0);
+    uint64_t clear = nbl_clear_color();
+    if (r_is_objc_ptr(clear)) {
+        r_msg2_main(label, "setBackgroundColor:", clear, 0, 0, 0);
+    }
 
     uint64_t layer = r_msg2_main(label, "layer", 0, 0, 0, 0);
     if (r_is_objc_ptr(layer)) {
-        double radius = kNBLCornerRadius;
-        double borderWidth = 0.5;
+        double radius = 0.0;
+        double borderWidth = 0.0;
         nbl_send_double_main(layer, "setCornerRadius:", radius);
-        r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
+        r_msg2_main(layer, "setMasksToBounds:", 0, 0, 0, 0);
         nbl_send_double_main(layer, "setBorderWidth:", borderWidth);
-        uint64_t borderColor = nbl_pill_border_color();
-        if (r_is_objc_ptr(borderColor)) {
-            uint64_t cgColor = r_msg2_main(borderColor, "CGColor", 0, 0, 0, 0);
-            if (cgColor) r_msg2_main(layer, "setBorderColor:", cgColor, 0, 0, 0);
-        }
-    }
-}
-
-static void nbl_refresh_text_colors(void)
-{
-    uint64_t color = nbl_status_text_color();
-    if (!r_is_objc_ptr(color)) return;
-    for (int i = 0; i < NiceBarLiteSlotCount; i++) {
-        if (r_is_objc_ptr(gNBLLabels[i])) {
-            r_msg2_main(gNBLLabels[i], "setTextColor:", color, 0, 0, 0);
-        }
     }
 }
 
@@ -1411,13 +1346,8 @@ static bool nbl_create_or_fetch_window(void)
     uint64_t win = r_is_objc_ptr(winAlloc) ? r_msg2_main(winAlloc, "initWithWindowScene:", scene, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(win)) return false;
 
-    if (!r_is_objc_ptr(gNBLUIColorClass)) gNBLUIColorClass = r_class("UIColor");
-    if (r_is_objc_ptr(gNBLUIColorClass)) {
-        if (!r_is_objc_ptr(gNBLClearColor)) {
-            gNBLClearColor = r_msg2_main(gNBLUIColorClass, "clearColor", 0, 0, 0, 0);
-        }
-        if (r_is_objc_ptr(gNBLClearColor)) r_msg2_main(win, "setBackgroundColor:", gNBLClearColor, 0, 0, 0);
-    }
+    uint64_t clear = nbl_clear_color();
+    if (r_is_objc_ptr(clear)) r_msg2_main(win, "setBackgroundColor:", clear, 0, 0, 0);
     nbl_send_double_main(win, "setWindowLevel:", kNBLWindowLevel);
     nbl_make_window_click_through(win);
 
@@ -1616,14 +1546,13 @@ bool nicebarlite_apply_in_session(NiceBarLiteConfig config)
                  windowFrameMs);
     }
     uint64_t colorStartUs = nbl_now_us();
-    BOOL refreshedColors = !gNBLWindowVisible;
-    if (!gNBLWindowVisible) {
-        nbl_refresh_text_colors();
-    }
+    uint64_t textColor = statusbar_text_color_for_mode(
+        (StatusBarTextColorMode)config.textColorMode);
     unsigned long long colorMs = nbl_elapsed_ms_since(colorStartUs);
-    if ((refreshedColors && trace) || colorMs >= kNBLSlowLogMs) {
-        NBL_DEBUG_LOG("[NICEBARLITE][COLORS] refreshed=%d elapsed=%llums\n",
-                 refreshedColors ? 1 : 0,
+    if (trace || colorMs >= kNBLSlowLogMs) {
+        NBL_DEBUG_LOG("[NICEBARLITE][COLOR] mode=%d color=0x%llx elapsed=%llums\n",
+                 config.textColorMode,
+                 (unsigned long long)textColor,
                  colorMs);
     }
 
@@ -1667,6 +1596,9 @@ bool nicebarlite_apply_in_session(NiceBarLiteConfig config)
         }
         BOOL networkSpeed = nbl_slot_is_network_speed(config.slots[i]);
         uint64_t styleStartUs = nbl_now_us();
+        if (r_is_objc_ptr(textColor)) {
+            r_msg2_main(label, "setTextColor:", textColor, 0, 0, 0, 0);
+        }
         r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", networkSpeed ? 0 : 1, 0, 0, 0);
         unsigned long long styleMs = nbl_elapsed_ms_since(styleStartUs);
         uint64_t rectStartUs = nbl_now_us();
@@ -1835,11 +1767,6 @@ void nicebarlite_forget_remote_state(void)
     gNBLUIBlurEffectClass = 0;
     gNBLUIFontClass = 0;
     gNBLUIColorClass = 0;
-    gNBLBlackColor = 0;
-    gNBLWhiteColor = 0;
-    gNBLTextColor = 0;
-    gNBLFillColor = 0;
-    gNBLBorderColor = 0;
     gNBLClearColor = 0;
     gNBLFontNormal = 0;
     gNBLFontTop = 0;

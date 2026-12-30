@@ -31,7 +31,6 @@ static const double kNSBarDynamicIslandExtraY = 4.0;
 static const double kNSBarTextHPad = 7.0;
 static const double kNSBarMinWidth = 54.0;
 static const double kNSBarNetworkWidth = 104.0;
-static const double kNSBarPillBorderAlpha = 0.42;
 
 // Manually flip to true when collecting detailed NSBar timing logs.
 static const bool kNSBarDebugLogging = false;
@@ -53,7 +52,6 @@ static uint64_t gNSBarNSStringClass = 0;
 static uint64_t gNSBarAllocSel = 0;
 static uint64_t gNSBarInitUTF8Sel = 0;
 static uint64_t gNSBarUIColorClass = 0;
-static uint64_t gNSBarBorderColor = 0;
 
 typedef struct {
     double x;
@@ -222,20 +220,20 @@ static bool r_send_rect_main(uint64_t obj, const char *selName,
     return true;
 }
 
-static uint64_t nsbar_pill_border_color(void)
+static uint64_t nsbar_clear_color(void)
 {
     if (!r_is_objc_ptr(gNSBarUIColorClass)) gNSBarUIColorClass = r_class("UIColor");
     if (!r_is_objc_ptr(gNSBarUIColorClass)) return 0;
-    if (!r_is_objc_ptr(gNSBarBorderColor)) {
-        double white = 0.72;
-        double alpha = kNSBarPillBorderAlpha;
-        gNSBarBorderColor = r_msg2_main_raw(gNSBarUIColorClass, "colorWithWhite:alpha:",
-                                            &white, sizeof(white),
-                                            &alpha, sizeof(alpha),
-                                            NULL, 0,
-                                            NULL, 0);
+    return r_msg2_main(gNSBarUIColorClass, "clearColor", 0, 0, 0, 0);
+}
+
+static void nsbar_apply_text_color(uint64_t label, StatusBarTextColorMode mode)
+{
+    if (!r_is_objc_ptr(label)) return;
+    uint64_t color = statusbar_text_color_for_mode(mode);
+    if (r_is_objc_ptr(color)) {
+        r_msg2_main(label, "setTextColor:", color, 0, 0, 0);
     }
-    return gNSBarBorderColor;
 }
 
 static void nsbar_make_label_click_through(uint64_t label)
@@ -300,18 +298,17 @@ static void nsbar_apply_overlay_style(uint64_t label)
     r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", 0, 0, 0, 0);
     r_msg2_main(label, "setLineBreakMode:", 2, 0, 0, 0); // NSLineBreakByClipping
 
+    uint64_t clear = nsbar_clear_color();
+    if (r_is_objc_ptr(clear)) {
+        r_msg2_main(label, "setBackgroundColor:", clear, 0, 0, 0);
+    }
     uint64_t layer = r_msg2_main(label, "layer", 0, 0, 0, 0);
     if (r_is_objc_ptr(layer)) {
-        double radius = kNSBarWinH / 2.0;
-        double borderWidth = 0.5;
+        double radius = 0.0;
+        double borderWidth = 0.0;
         r_send_double_main(layer, "setCornerRadius:", radius);
-        r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
+        r_msg2_main(layer, "setMasksToBounds:", 0, 0, 0, 0);
         r_send_double_main(layer, "setBorderWidth:", borderWidth);
-        uint64_t borderColor = nsbar_pill_border_color();
-        if (r_is_objc_ptr(borderColor)) {
-            uint64_t cgColor = r_msg2_main(borderColor, "CGColor", 0, 0, 0, 0);
-            if (cgColor) r_msg2_main(layer, "setBorderColor:", cgColor, 0, 0, 0);
-        }
     }
 }
 
@@ -477,7 +474,8 @@ static bool nsbar_apply_overlay_layout(uint64_t win, uint64_t label, NSBarPositi
     return ok;
 }
 
-static bool nsbar_install_overlay(NSString *text, NSBarPosition position)
+static bool nsbar_install_overlay(NSString *text, NSBarPosition position,
+                                   StatusBarTextColorMode textColorMode)
 {
     double start = nsbar_now_seconds();
     NSBAR_DEBUG_LOG("[NSBAR][DEBUG][install] start position=%d cachedWindow=0x%llx cachedLabel=0x%llx\n",
@@ -506,6 +504,7 @@ static bool nsbar_install_overlay(NSString *text, NSBarPosition position)
         bool ok = nsbar_set_text_fast(gNSBarOverlayLabel, textObj);
         nsbar_release_remote_obj(textObj);
         if (ok) {
+            nsbar_apply_text_color(gNSBarOverlayLabel, textColorMode);
             double layoutStart = nsbar_now_seconds();
             nsbar_apply_overlay_layout(gNSBarOverlayWindow, gNSBarOverlayLabel, position, text);
             gNSBarLastPosition = position;
@@ -574,6 +573,7 @@ static bool nsbar_install_overlay(NSString *text, NSBarPosition position)
             nsbar_set_text_fast(cachedLabel, textObj);
             nsbar_make_window_click_through(cachedWin);
             nsbar_apply_overlay_style(cachedLabel);
+            nsbar_apply_text_color(cachedLabel, textColorMode);
             nsbar_apply_overlay_layout(cachedWin, cachedLabel, position, text);
             r_msg2_main(cachedWin, "setHidden:", 0, 0, 0, 0);
             nsbar_release_remote_obj(textObj);
@@ -696,18 +696,9 @@ static bool nsbar_install_overlay(NSString *text, NSBarPosition position)
     NSBAR_DEBUG_LOG("[NSBAR][DEBUG][install] label base-config elapsed=%llums\n",
                     nsbar_elapsed_ms_since(labelStart));
 
-    if (r_is_objc_ptr(UIColor)) {
-        double labelColorStart = nsbar_now_seconds();
-        uint64_t black = r_msg2_main(UIColor, "blackColor", 0, 0, 0, 0);
-        uint64_t white = r_msg2_main(UIColor, "whiteColor", 0, 0, 0, 0);
-        if (r_is_objc_ptr(black)) r_msg2_main(label, "setBackgroundColor:", black, 0, 0, 0);
-        if (r_is_objc_ptr(white)) r_msg2_main(label, "setTextColor:", white, 0, 0, 0);
-        NSBAR_DEBUG_LOG("[NSBAR][DEBUG][install] label colors black=0x%llx white=0x%llx elapsed=%llums\n",
-                        black, white, nsbar_elapsed_ms_since(labelColorStart));
-    }
-
     double styleStart = nsbar_now_seconds();
     nsbar_apply_overlay_style(label);
+    nsbar_apply_text_color(label, textColorMode);
     NSBAR_DEBUG_LOG("[NSBAR][DEBUG][install] style elapsed=%llums\n",
                     nsbar_elapsed_ms_since(styleStart));
     double clickStart = nsbar_now_seconds();
@@ -737,7 +728,8 @@ static bool nsbar_install_overlay(NSString *text, NSBarPosition position)
     return true;
 }
 
-bool nsbar_apply_in_session(NSBarPosition position)
+bool nsbar_apply_in_session(NSBarPosition position,
+                            StatusBarTextColorMode textColorMode)
 {
     uint32_t oldSettleUS = r_settle_us(0);
     double start = nsbar_now_seconds();
@@ -753,7 +745,7 @@ bool nsbar_apply_in_session(NSBarPosition position)
     }
 
     double installStart = nsbar_now_seconds();
-    bool ok = nsbar_install_overlay(text, position);
+    bool ok = nsbar_install_overlay(text, position, textColorMode);
     NSBAR_DEBUG_LOG("[NSBAR][DEBUG][apply] install ok=%d elapsed=%llums total=%llums\n",
                     ok ? 1 : 0, nsbar_elapsed_ms_since(installStart),
                     nsbar_elapsed_ms_since(start));
@@ -817,6 +809,5 @@ void nsbar_forget_remote_state(void)
     gNSBarAllocSel = 0;
     gNSBarInitUTF8Sel = 0;
     gNSBarUIColorClass = 0;
-    gNSBarBorderColor = 0;
     printf("[NSBAR] forgot remote overlay state\n");
 }

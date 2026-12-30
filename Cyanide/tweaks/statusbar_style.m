@@ -1,0 +1,204 @@
+//
+//  statusbar_style.m
+//  Resolve the native SpringBoard status-bar foreground for text overlays.
+//
+
+#import "statusbar_style.h"
+#import "remote_objc.h"
+#import "../TaskRop/RemoteCall.h"
+#import "../LogTextView.h"
+
+#import <Foundation/Foundation.h>
+#import <stdatomic.h>
+
+typedef enum {
+    SBTextToneUnknown = 0,
+    SBTextToneWhite = 1,
+    SBTextToneBlack = 2
+} SBTextTone;
+
+static uint64_t sb_shared_application(void)
+{
+    uint64_t cls = r_class("UIApplication");
+    if (!r_is_objc_ptr(cls)) return 0;
+    return r_msg2_main(cls, "sharedApplication", 0, 0, 0, 0);
+}
+
+static uint64_t sb_visible_status_bar(void)
+{
+    uint64_t app = sb_shared_application();
+    if (!r_is_objc_ptr(app)) return 0;
+
+    if (r_responds_main(app, "statusBar")) {
+        uint64_t bar = r_msg2_main(app, "statusBar", 0, 0, 0, 0);
+        if (r_is_objc_ptr(bar)) return bar;
+    }
+    if (!r_responds_main(app, "statusBarWindow")) return 0;
+
+    uint64_t window = r_msg2_main(app, "statusBarWindow", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(window)) return 0;
+    if (r_responds_main(window, "statusBar")) {
+        uint64_t bar = r_msg2_main(window, "statusBar", 0, 0, 0, 0);
+        if (r_is_objc_ptr(bar)) return bar;
+    }
+
+    // UIStatusBarWindow keeps its status bar in the private _statusBar ivar.
+    uint64_t key = r_cfstr("statusBar");
+    if (!key) return 0;
+    uint64_t bar = r_msg2_main(window, "valueForKey:", key, 0, 0, 0, 0);
+    r_dlsym_call(R_TIMEOUT, "CFRelease", key, 0, 0, 0, 0, 0, 0, 0);
+    return r_is_objc_ptr(bar) ? bar : 0;
+}
+
+static SBTextTone sb_tone_from_style(long long style)
+{
+    // STUIStatusBar / _UIStatusBar resolved style values:
+    //   1 = light content (white foreground)
+    //   2 = dark content  (black foreground)
+    if (style == 1) return SBTextToneWhite;
+    if (style == 2) return SBTextToneBlack;
+    return SBTextToneUnknown;
+}
+
+static SBTextTone sb_tone_from_status_bar(uint64_t bar, const char **source)
+{
+    if (!r_is_objc_ptr(bar)) return SBTextToneUnknown;
+
+    if (r_responds_main(bar, "styleAttributes")) {
+        uint64_t attrs = r_msg2_main(bar, "styleAttributes", 0, 0, 0, 0);
+        if (r_is_objc_ptr(attrs) && r_responds_main(attrs, "style")) {
+            const long long style =
+                (long long)r_msg2_main(attrs, "style", 0, 0, 0, 0);
+            const SBTextTone tone = sb_tone_from_style(style);
+            if (tone != SBTextToneUnknown) {
+                *source = "statusbar-attributes";
+                return tone;
+            }
+        }
+    }
+
+    if (r_responds_main(bar, "style")) {
+        const long long style =
+            (long long)r_msg2_main(bar, "style", 0, 0, 0, 0);
+        const SBTextTone tone = sb_tone_from_style(style);
+        if (tone != SBTextToneUnknown) {
+            *source = "statusbar-style";
+            return tone;
+        }
+    }
+    return SBTextToneUnknown;
+}
+
+static SBTextTone sb_tone_from_manager(const char **source)
+{
+    uint64_t scene = r_main_window_scene();
+    if (!r_is_objc_ptr(scene) || !r_responds_main(scene, "statusBarManager")) {
+        return SBTextToneUnknown;
+    }
+    uint64_t manager = r_msg2_main(scene, "statusBarManager", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(manager)) return SBTextToneUnknown;
+
+    if (r_responds_main(manager, "statusBarResolvedStyle")) {
+        const long long style =
+            (long long)r_msg2_main(manager, "statusBarResolvedStyle",
+                                   0, 0, 0, 0);
+        const SBTextTone tone = sb_tone_from_style(style);
+        if (tone != SBTextToneUnknown) {
+            *source = "manager-resolved";
+            return tone;
+        }
+    }
+
+    if (r_responds_main(manager, "statusBarStyle")) {
+        const long long style =
+            (long long)r_msg2_main(manager, "statusBarStyle", 0, 0, 0, 0);
+        // UIStatusBarStyle: 1 = lightContent, 3 = darkContent. Value 2 is
+        // the older dark-content representation used by some builds.
+        if (style == 1) {
+            *source = "manager-style";
+            return SBTextToneWhite;
+        }
+        if (style == 2 || style == 3) {
+            *source = "manager-style";
+            return SBTextToneBlack;
+        }
+    }
+    return SBTextToneUnknown;
+}
+
+static SBTextTone sb_tone_from_trait(uint64_t object, const char **source)
+{
+    if (!r_is_objc_ptr(object) || !r_responds_main(object, "traitCollection")) {
+        return SBTextToneUnknown;
+    }
+    uint64_t traits = r_msg2_main(object, "traitCollection", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(traits) ||
+        !r_responds_main(traits, "userInterfaceStyle")) {
+        return SBTextToneUnknown;
+    }
+    const long long style =
+        (long long)r_msg2_main(traits, "userInterfaceStyle", 0, 0, 0, 0);
+    if (style == 2) {
+        *source = "dark-trait";
+        return SBTextToneWhite;
+    }
+    if (style == 1) {
+        *source = "light-trait";
+        return SBTextToneBlack;
+    }
+    return SBTextToneUnknown;
+}
+
+static _Atomic int gSBLastLoggedTone = 0;
+
+uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
+{
+    if (mode != StatusBarTextColorWhite && mode != StatusBarTextColorBlack) {
+        mode = StatusBarTextColorAuto;
+    }
+
+    SBTextTone tone = SBTextToneUnknown;
+    const char *source = "manual";
+    if (mode == StatusBarTextColorWhite) {
+        tone = SBTextToneWhite;
+    } else if (mode == StatusBarTextColorBlack) {
+        tone = SBTextToneBlack;
+    } else {
+        const uint64_t bar = sb_visible_status_bar();
+        tone = sb_tone_from_status_bar(bar, &source);
+        if (tone == SBTextToneUnknown) {
+            tone = sb_tone_from_manager(&source);
+        }
+        if (tone == SBTextToneUnknown) {
+            tone = sb_tone_from_trait(bar, &source);
+        }
+        if (tone == SBTextToneUnknown) {
+            tone = sb_tone_from_trait(sb_shared_application(), &source);
+        }
+        if (tone == SBTextToneUnknown) {
+            tone = SBTextToneWhite;
+            source = "fallback";
+        }
+    }
+
+    const int previous = atomic_load_explicit(&gSBLastLoggedTone,
+                                               memory_order_relaxed);
+    if (previous != (int)tone) {
+        int expected = previous;
+        if (atomic_compare_exchange_strong_explicit(
+                &gSBLastLoggedTone, &expected, (int)tone,
+                memory_order_relaxed, memory_order_relaxed)) {
+            log_user("[STATUSBAR] text color %s (mode=%s source=%s)\n",
+                     tone == SBTextToneBlack ? "black" : "white",
+                     mode == StatusBarTextColorWhite ? "white" :
+                     mode == StatusBarTextColorBlack ? "black" : "auto",
+                     source);
+        }
+    }
+
+    const uint64_t cls = r_class("UIColor");
+    if (!r_is_objc_ptr(cls)) return 0;
+    return r_msg2_main(cls,
+                       tone == SBTextToneBlack ? "blackColor" : "whiteColor",
+                       0, 0, 0, 0);
+}

@@ -42,6 +42,7 @@
 #import "tweaks/experimental_tweaks.h"
 #import "tweaks/nsbar.h"
 #import "tweaks/nicebarlite.h"
+#import "tweaks/statusbar_style.h"
 #import "tweaks/axonlite.h"
 #import "tweaks/darksword_tweaks.h"
 #import "tweaks/darksword_drag.h"
@@ -601,6 +602,7 @@ NSString * const kSettingsStatBarRefreshRateSec = @"StatBarRefreshRateSec";
 
 NSString * const kSettingsNSBarEnabled = @"NSBarEnabled";
 NSString * const kSettingsNSBarPosition = @"NSBarPosition";
+NSString * const kSettingsStatusBarTextColorMode = @"StatusBarTextColorMode";
 
 NSString * const kSettingsNiceBarLiteEnabled = @"NiceBarLiteEnabled";
 static NSString * const kSettingsNiceBarLiteCelsius = @"NiceBarLiteCelsius";
@@ -4436,6 +4438,24 @@ static NSString *settings_nsbar_position_name(NSInteger position)
     return @"Top Left";
 }
 
+static NSString *settings_statusbar_text_color_name(NSInteger mode)
+{
+    switch ((StatusBarTextColorMode)mode) {
+        case StatusBarTextColorWhite: return @"White";
+        case StatusBarTextColorBlack: return @"Black";
+        case StatusBarTextColorAuto:
+        default: return @"Auto (Match Status Bar)";
+    }
+}
+
+static NSString *settings_statusbar_text_color_subtitle(void)
+{
+    NSInteger mode = [NSUserDefaults.standardUserDefaults
+        integerForKey:kSettingsStatusBarTextColorMode];
+    return [NSString stringWithFormat:@"%@ · Shared by StatBar, NSBar and NiceBar Lite",
+            settings_statusbar_text_color_name(mode)];
+}
+
 static NSString *settings_livewp_video_detail(void)
 {
     NSString *path = livewp_absolute_path();
@@ -4456,6 +4476,7 @@ static NiceBarLiteConfig settings_nicebar_config_from_defaults(NSUserDefaults *d
     NiceBarLiteConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.celsius = [d boolForKey:kSettingsNiceBarLiteCelsius];
+    cfg.textColorMode = (int)[d integerForKey:kSettingsStatusBarTextColorMode];
     cfg.topSideInsetOffset = [d integerForKey:kSettingsNiceBarLiteLayoutTopSideInset];
     cfg.bottomSideInsetOffset = [d integerForKey:kSettingsNiceBarLiteLayoutBottomSideInset];
     cfg.topYOffset = [d integerForKey:kSettingsNiceBarLiteLayoutTopY];
@@ -6340,7 +6361,8 @@ static void settings_start_statbar_live_loop(void)
                                                   [d boolForKey:kSettingsStatBarShowNet],
                                                   [d boolForKey:kSettingsStatBarShowCPU],
                                                   [d boolForKey:kSettingsStatBarShowLabels],
-                                                  [d boolForKey:kSettingsStatBarNetworkOnly]);
+                                                  [d boolForKey:kSettingsStatBarNetworkOnly],
+                                                  (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
                 }
 
                 if (tick == 0) {
@@ -6568,7 +6590,8 @@ static void settings_apply_statbar_once_async(const char *reason)
                                           [d boolForKey:kSettingsStatBarShowNet],
                                           [d boolForKey:kSettingsStatBarShowCPU],
                                           [d boolForKey:kSettingsStatBarShowLabels],
-                                          [d boolForKey:kSettingsStatBarNetworkOnly]);
+                                          [d boolForKey:kSettingsStatBarNetworkOnly],
+                                          (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
         }
         // Only log lifecycle applies that change result; a clean success on
         // every foreground/background flip is noise.
@@ -6623,7 +6646,9 @@ static void settings_start_nsbar_live_loop(void)
                     if (settings_cleanup_in_progress() ||
                         ![d boolForKey:kSettingsNSBarEnabled] ||
                         !g_springboard_rc_ready) break;
-                    ok = nsbar_apply_in_session((NSBarPosition)[d integerForKey:kSettingsNSBarPosition]);
+                    ok = nsbar_apply_in_session(
+                        (NSBarPosition)[d integerForKey:kSettingsNSBarPosition],
+                        (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
                     settings_mark_tweak_applied(kSettingsNSBarEnabled,
                                                 ok && [d boolForKey:kSettingsNSBarEnabled]);
                 }
@@ -6669,7 +6694,9 @@ static void settings_apply_nsbar_once_async(const char *reason)
             if (settings_cleanup_in_progress() ||
                 ![d boolForKey:kSettingsNSBarEnabled] ||
                 !g_springboard_rc_ready) return;
-            ok = nsbar_apply_in_session((NSBarPosition)[d integerForKey:kSettingsNSBarPosition]);
+            ok = nsbar_apply_in_session(
+                (NSBarPosition)[d integerForKey:kSettingsNSBarPosition],
+                (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
             settings_mark_tweak_applied(kSettingsNSBarEnabled,
                                         ok && [d boolForKey:kSettingsNSBarEnabled]);
         }
@@ -10477,7 +10504,8 @@ static void settings_schedule_live_apply_for_key(NSString *key)
                                                        [d boolForKey:kSettingsStatBarShowNet],
                                                        [d boolForKey:kSettingsStatBarShowCPU],
                                                        [d boolForKey:kSettingsStatBarShowLabels],
-                                                       [d boolForKey:kSettingsStatBarNetworkOnly]);
+                                                       [d boolForKey:kSettingsStatBarNetworkOnly],
+                                                       (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
                     settings_mark_tweak_applied(kSettingsStatBarEnabled,
                                                 ok && [d boolForKey:kSettingsStatBarEnabled]);
                     printf("[SETTINGS] live StatBar apply result=%d\n", ok);
@@ -10722,6 +10750,7 @@ void settings_register_defaults(void)
 
         kSettingsNSBarEnabled: @NO,
         kSettingsNSBarPosition: @(NSBarPositionTopLeft),
+        kSettingsStatusBarTextColorMode: @(StatusBarTextColorAuto),
 
         kSettingsNiceBarLiteEnabled: @NO,
         kSettingsNiceBarLiteCelsius: @YES,
@@ -11850,7 +11879,8 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                                            [d boolForKey:kSettingsStatBarShowNet],
                                                            [d boolForKey:kSettingsStatBarShowCPU],
                                                            [d boolForKey:kSettingsStatBarShowLabels],
-                                                           [d boolForKey:kSettingsStatBarNetworkOnly]);
+                                                           [d boolForKey:kSettingsStatBarNetworkOnly],
+                                                           (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
                         settings_mark_tweak_applied(kSettingsStatBarEnabled,
                                                     ok && [d boolForKey:kSettingsStatBarEnabled]);
                         log_user("%s StatBar %s.\n",
@@ -11865,7 +11895,9 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                     }
                     if (runNSBar) {
                         settings_progress(&step, total, "Starting NSBar network speed overlay");
-                        bool ok = nsbar_apply_in_session((NSBarPosition)[d integerForKey:kSettingsNSBarPosition]);
+                        bool ok = nsbar_apply_in_session(
+                            (NSBarPosition)[d integerForKey:kSettingsNSBarPosition],
+                            (StatusBarTextColorMode)[d integerForKey:kSettingsStatusBarTextColorMode]);
                         settings_mark_tweak_applied(kSettingsNSBarEnabled,
                                                     ok && [d boolForKey:kSettingsNSBarEnabled]);
                         printf("[SETTINGS] NSBar result=%d\n", ok);
@@ -17643,6 +17675,12 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         @{ @"kind": @"slider", @"key": kSettingsStatBarRefreshRateSec,
            @"title": @"Refresh rate", @"min": @1, @"max": @30, @"step": @1,
            @"unit": @"s", @"default": @(kStatBarDefaultRefreshRateSec) },
+        @{ @"kind": @"info",
+           @"title": @"Text Color",
+           @"subtitle": settings_statusbar_text_color_subtitle() },
+        @{ @"kind": @"button",
+           @"title": @"Choose Text Color…",
+           @"action": @"statusbar-text-color" },
     ];
 }
 
@@ -17656,6 +17694,12 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         @{ @"kind": @"button",
            @"title": @"Choose Position…",
            @"action": @"nsbar-position" },
+        @{ @"kind": @"info",
+           @"title": @"Text Color",
+           @"subtitle": settings_statusbar_text_color_subtitle() },
+        @{ @"kind": @"button",
+           @"title": @"Choose Text Color…",
+           @"action": @"statusbar-text-color" },
     ];
 }
 
@@ -17677,6 +17721,12 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         @{ @"kind": @"slider", @"key": kSettingsNiceBarLiteLayoutCenterX,
            @"title": @"Center X offset", @"min": @(-120), @"max": @120, @"step": @1, @"unit": @"pt", @"default": @0 },
         @{ @"kind": @"toggle", @"key": kSettingsNiceBarLiteCelsius, @"title": @"Use Celsius" },
+        @{ @"kind": @"info",
+           @"title": @"Text Color",
+           @"subtitle": settings_statusbar_text_color_subtitle() },
+        @{ @"kind": @"button",
+           @"title": @"Choose Text Color…",
+           @"action": @"statusbar-text-color" },
         @{ @"kind": @"button", @"title": @"Traffic History", @"action": @"nicebar-traffic-history" },
         @{ @"kind": @"button",
            @"title": @"Apply Now",
@@ -18764,13 +18814,13 @@ static BOOL settings_is_mte_hidden_tool(NSDictionary *row)
         return @"Underclocks the CPU/GPU via thermalmonitord by simulating thermal pressure. Nominal is the daily-use default. Light, Moderate, and Heavy intentionally underclock the CPU more and can make the device feel laggy, especially on older hardware.";
     }
     if (s == SectionStatBar) {
-        return @"Live overlay. When enabled, StatBar keeps a SpringBoard RemoteCall session open. Refresh rate applies when Cyanide is minimized but the screen is still awake; StatBar pauses while the screen is locked or asleep.";
+        return @"Live transparent overlay. Text follows the native status bar by default. When enabled, StatBar keeps a SpringBoard RemoteCall session open. Refresh rate applies when Cyanide is minimized but the screen is still awake; StatBar pauses while the screen is locked or asleep.";
     }
     if (s == SectionNSBar) {
-        return @"Network speed overlay ported from d1y/cyanide-ios. When enabled, NSBar keeps a SpringBoard RemoteCall session open and refreshes roughly once per second.";
+        return @"Network speed overlay ported from d1y/cyanide-ios. Text follows the native status bar by default. When enabled, NSBar keeps a SpringBoard RemoteCall session open and refreshes roughly once per second.";
     }
     if (s == SectionNiceBarLite) {
-        return @"Tap a box to choose what it shows. NiceBar Lite places plain text in the configured status-bar slots around the notch or Dynamic Island, including the bottom center position. Weather is fetched from your current location through Open-Meteo and follows the Celsius toggle.";
+        return @"Tap a box to choose what it shows. NiceBar Lite places plain text in the configured status-bar slots around the notch or Dynamic Island, including the bottom center position. Text follows the native status bar by default. Weather is fetched from your current location through Open-Meteo and follows the Celsius toggle.";
     }
     if (s == SectionAxonLite) {
         return @"RemoteCall-only Axon port. It uses a live app-side loop rather than substrate hooks, so it lasts for the active Cyanide SpringBoard session.";
@@ -20532,6 +20582,55 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
         }]];
     }
     [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    settings_present_controller(ac, self);
+}
+
+- (void)presentStatusBarTextColorPicker
+{
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"Status Bar Text Color"
+                         message:@"Auto follows the native status bar. White and Black override it for StatBar, NSBar and NiceBar Lite."
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSInteger selected = [d integerForKey:kSettingsStatusBarTextColorMode];
+    NSArray<NSNumber *> *modes = @[
+        @(StatusBarTextColorAuto),
+        @(StatusBarTextColorWhite),
+        @(StatusBarTextColorBlack),
+    ];
+    for (NSNumber *number in modes) {
+        const StatusBarTextColorMode mode =
+            (StatusBarTextColorMode)number.integerValue;
+        NSString *title = settings_statusbar_text_color_name(mode);
+        if ((NSInteger)mode == selected) {
+            title = [title stringByAppendingString:@" ✓"];
+        }
+        [ac addAction:[UIAlertAction actionWithTitle:title
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *_) {
+            NSUserDefaults *innerDefaults = NSUserDefaults.standardUserDefaults;
+            [innerDefaults setInteger:(NSInteger)mode
+                              forKey:kSettingsStatusBarTextColorMode];
+            [innerDefaults synchronize];
+            if (g_springboard_rc_ready) {
+                if ([innerDefaults boolForKey:kSettingsStatBarEnabled]) {
+                    settings_apply_statbar_once_async("status text color");
+                }
+                if ([innerDefaults boolForKey:kSettingsNSBarEnabled]) {
+                    settings_apply_nsbar_once_async("status text color");
+                }
+                if ([innerDefaults boolForKey:kSettingsNiceBarLiteEnabled]) {
+                    settings_apply_nicebarlite_once_async("status text color");
+                }
+            }
+            [self reloadSectionOrAll:SectionStatBar];
+            [self reloadSectionOrAll:SectionNSBar];
+            [self reloadSectionOrAll:SectionNiceBarLite];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                          style:UIAlertActionStyleCancel
+                                        handler:nil]];
     settings_present_controller(ac, self);
 }
 
@@ -23611,6 +23710,16 @@ void cyanide_present_contact(UIViewController *host)
             });
         }
         return;
+    }
+
+    if (indexPath.section == SectionStatBar ||
+        indexPath.section == SectionNSBar ||
+        indexPath.section == SectionNiceBarLite) {
+        NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
+        if ([row[@"action"] isEqualToString:@"statusbar-text-color"]) {
+            [self presentStatusBarTextColorPicker];
+            return;
+        }
     }
 
     if (indexPath.section == SectionNSBar) {
