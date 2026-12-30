@@ -1244,6 +1244,11 @@ static BOOL settings_cleanup_entry_has_runtime_state(NSUserDefaults *d,
 // (cleanupOnTermination == NO) stay applied across the app close; live-loop
 // tweaks still stop because their app-side loops are going away.
 static volatile int g_settings_preserve_persistent_tweaks = 0;
+// Background safety stops the app-side live loops and closes the socket
+// carrier, but the simple status-bar overlays can stay rendered in SpringBoard
+// at their last values. Keep them visible so going Home does not make them
+// vanish; a new Run restarts their live updates.
+static volatile int g_settings_preserve_statusbar_overlays = 0;
 
 static BOOL settings_cleanup_entry_should_stop(NSUserDefaults *d,
                                                const SettingsSpringBoardTweakCleanupEntry *entry,
@@ -1253,6 +1258,13 @@ static BOOL settings_cleanup_entry_should_stop(NSUserDefaults *d,
     if (!settings_cleanup_entry_has_runtime_state(d, entry)) return NO;
     if (g_settings_preserve_persistent_tweaks && !entry->cleanupOnTermination)
         return NO;
+    if (g_settings_preserve_statusbar_overlays && entry->key &&
+        [d boolForKey:entry->key] &&
+        ([entry->key isEqualToString:kSettingsStatBarEnabled] ||
+         [entry->key isEqualToString:kSettingsNSBarEnabled] ||
+         [entry->key isEqualToString:kSettingsNiceBarLiteEnabled])) {
+        return NO;
+    }
 
     BOOL running = entry->isRunning && entry->isRunning();
 
@@ -7592,13 +7604,15 @@ static void settings_terminus_background_safety_cleanup(const char *reason)
                     @synchronized (settings_rc_lock()) {
                         if (g_springboard_rc_ready) {
                             // Stop live loops/JS runners, but keep one-shot
-                            // tweaks that live in SpringBoard on their own.
+                            // tweaks and the status-bar overlays visible.
                             g_settings_preserve_persistent_tweaks = 1;
+                            g_settings_preserve_statusbar_overlays = 1;
                             @try {
                                 settings_stop_springboard_tweaks_locked(
                                     "Terminus background safety", NO);
                             } @finally {
                                 g_settings_preserve_persistent_tweaks = 0;
+                                g_settings_preserve_statusbar_overlays = 0;
                             }
                             // Notify after the live keys are marked pending
                             // below; keep the durable tweaks' applied state.
@@ -7634,9 +7648,11 @@ static void settings_terminus_background_safety_cleanup(const char *reason)
                     settings_notify_package_queue_changed_async();
 
                     printf("[SETTINGS] Terminus background safety complete: "
-                           "kernel_closed=%d live tweaks stopped\n", kernelClosed);
+                           "kernel_closed=%d live updates paused; status-bar overlays kept\n",
+                           kernelClosed);
                     if (kernelClosed) {
-                        log_user("[OK] Kernel access closed; live tweaks need a new Run.\n");
+                        log_user("[OK] Kernel access closed; status-bar overlays stay visible; "
+                                 "live updates need a new Run.\n");
                     } else {
                         log_user("[WARN] Terminus background cleanup did not finish. "
                                  "Keep Cyanide open and restart the device soon.\n");

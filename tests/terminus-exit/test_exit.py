@@ -18,6 +18,7 @@ assert safety.index("settings_request_all_live_loops_stop(") < safety.index("set
 assert safety.index("settings_wait_live_loops_stopped_for_switch(") < safety.index("settings_stop_springboard_tweaks_locked(")
 assert safety.index("settings_stop_springboard_tweaks_locked(") < safety.index("kernel_session_shutdown()")
 assert "g_settings_preserve_persistent_tweaks = 1" in safety
+assert "g_settings_preserve_statusbar_overlays = 1" in safety
 assert "settings_destroy_springboard_remote_call_locked_internal_ex(" in safety
 assert '"Terminus background safety", NO, YES);' in safety
 assert "cleanupOnTermination" in safety
@@ -28,6 +29,11 @@ assert "expirationHandler" in safety
 assert "g_terminus_background_safety_running" in safety
 cleanup_state = body("static BOOL settings_cleanup_in_progress(void)")
 assert "g_terminus_background_safety_running != 0" in cleanup_state
+stop_rule_start = src.index("static BOOL settings_cleanup_entry_should_stop(")
+stop_rule = src[stop_rule_start:src.index("\n}\n", stop_rule_start)]
+assert "g_settings_preserve_statusbar_overlays" in stop_rule
+for key in ("kSettingsStatBarEnabled", "kSettingsNSBarEnabled", "kSettingsNiceBarLiteEnabled"):
+    assert key in stop_rule, key
 
 enter = body("void settings_application_did_enter_background(void)")
 entered = enter.index('settings_terminus_background_safety_cleanup("entered background");')
