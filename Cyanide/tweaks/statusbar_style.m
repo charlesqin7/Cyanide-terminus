@@ -24,6 +24,23 @@ static uint64_t sb_shared_application(void)
     return r_msg2_main(cls, "sharedApplication", 0, 0, 0, 0);
 }
 
+/*
+ * UIApplication.statusBar is an STUIStatusBar_Wrapper on iOS 17+. The wrapper
+ * owns the real STUIStatusBar in its _statusBar ivar; that inner view receives
+ * the foreground App's resolved style through FrontBoard. Reading the wrapper
+ * only exposes SpringBoard's own scene style (wrong while an App is frontmost).
+ */
+static uint64_t sb_unwrap_status_bar(uint64_t bar)
+{
+    if (!r_is_objc_ptr(bar)) return 0;
+    for (int depth = 0; depth < 3; depth++) {
+        uint64_t inner = r_ivar_value(bar, "_statusBar");
+        if (!r_is_objc_ptr(inner) || inner == bar) break;
+        bar = inner;
+    }
+    return bar;
+}
+
 static uint64_t sb_visible_status_bar(void)
 {
     uint64_t app = sb_shared_application();
@@ -31,7 +48,7 @@ static uint64_t sb_visible_status_bar(void)
 
     if (r_responds_main(app, "statusBar")) {
         uint64_t bar = r_msg2_main(app, "statusBar", 0, 0, 0, 0);
-        if (r_is_objc_ptr(bar)) return bar;
+        if (r_is_objc_ptr(bar)) return sb_unwrap_status_bar(bar);
     }
     if (!r_responds_main(app, "statusBarWindow")) return 0;
 
@@ -39,7 +56,7 @@ static uint64_t sb_visible_status_bar(void)
     if (!r_is_objc_ptr(window)) return 0;
     if (r_responds_main(window, "statusBar")) {
         uint64_t bar = r_msg2_main(window, "statusBar", 0, 0, 0, 0);
-        if (r_is_objc_ptr(bar)) return bar;
+        if (r_is_objc_ptr(bar)) return sb_unwrap_status_bar(bar);
     }
 
     // UIStatusBarWindow keeps its status bar in the private _statusBar ivar.
@@ -47,7 +64,7 @@ static uint64_t sb_visible_status_bar(void)
     if (!key) return 0;
     uint64_t bar = r_msg2_main(window, "valueForKey:", key, 0, 0, 0);
     r_dlsym_call(R_TIMEOUT, "CFRelease", key, 0, 0, 0, 0, 0, 0, 0);
-    return r_is_objc_ptr(bar) ? bar : 0;
+    return r_is_objc_ptr(bar) ? sb_unwrap_status_bar(bar) : 0;
 }
 
 static SBTextTone sb_tone_from_style(long long style)
@@ -56,8 +73,49 @@ static SBTextTone sb_tone_from_style(long long style)
     //   1 = light content (white foreground)
     //   2 = dark content  (black foreground)
     if (style == 1) return SBTextToneWhite;
-    if (style == 2) return SBTextToneBlack;
+    if (style == 2 || style == 3) return SBTextToneBlack;
     return SBTextToneUnknown;
+}
+
+/*
+ * styleAttributes.textColor / foregroundColor can be concrete or dynamic.
+ * Resolve them through UIColor itself instead of guessing from the status-bar
+ * style integer. This is also the last-resort path for automatic styles.
+ */
+static SBTextTone sb_tone_from_color(uint64_t color)
+{
+    if (!r_is_objc_ptr(color)) return SBTextToneUnknown;
+    uint64_t scratch = r_dlsym_call(R_TIMEOUT, "malloc", 32, 0, 0, 0, 0, 0, 0);
+    if (!scratch) return SBTextToneUnknown;
+
+    double rgba[4] = { 0.0, 0.0, 0.0, 0.0 };
+    bool haveColor = false;
+    if (r_responds_main(color, "getRed:green:blue:alpha:")) {
+        const bool ok = (r_msg2_main(color, "getRed:green:blue:alpha:",
+                                      scratch, scratch + 8, scratch + 16,
+                                      scratch + 24) & 0xff) != 0 &&
+                        r_last_main_ok();
+        if (ok) haveColor = remote_read(scratch, rgba, sizeof(rgba));
+    }
+    if (!haveColor && r_responds_main(color, "getWhite:alpha:")) {
+        double whiteAlpha[2] = { 0.0, 0.0 };
+        const bool ok = (r_msg2_main(color, "getWhite:alpha:",
+                                      scratch, scratch + 8, 0, 0) & 0xff) != 0 &&
+                        r_last_main_ok();
+        if (ok && remote_read(scratch, whiteAlpha, sizeof(whiteAlpha))) {
+            rgba[0] = whiteAlpha[0];
+            rgba[1] = whiteAlpha[0];
+            rgba[2] = whiteAlpha[0];
+            rgba[3] = whiteAlpha[1];
+            haveColor = true;
+        }
+    }
+    r_free(scratch);
+    if (!haveColor || rgba[3] < 0.05) return SBTextToneUnknown;
+
+    const double luminance =
+        0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+    return luminance >= 0.5 ? SBTextToneWhite : SBTextToneBlack;
 }
 
 static SBTextTone sb_tone_from_status_bar(uint64_t bar, const char **source)
@@ -66,14 +124,33 @@ static SBTextTone sb_tone_from_status_bar(uint64_t bar, const char **source)
 
     if (r_responds_main(bar, "styleAttributes")) {
         uint64_t attrs = r_msg2_main(bar, "styleAttributes", 0, 0, 0, 0);
-        if (r_is_objc_ptr(attrs) && r_responds_main(attrs, "style")) {
-            const long long style =
-                (long long)r_msg2_main(attrs, "style", 0, 0, 0, 0);
-            const SBTextTone tone = sb_tone_from_style(style);
-            if (tone != SBTextToneUnknown) {
-                *source = "statusbar-attributes";
-                return tone;
+        if (r_is_objc_ptr(attrs)) {
+            if (r_responds_main(attrs, "style")) {
+                const long long style =
+                    (long long)r_msg2_main(attrs, "style", 0, 0, 0, 0);
+                const SBTextTone tone = sb_tone_from_style(style);
+                if (tone != SBTextToneUnknown) {
+                    *source = "statusbar-attributes";
+                    return tone;
+                }
             }
+            if (r_responds_main(attrs, "textColor")) {
+                uint64_t color = r_msg2_main(attrs, "textColor", 0, 0, 0, 0);
+                const SBTextTone tone = sb_tone_from_color(color);
+                if (tone != SBTextToneUnknown) {
+                    *source = "statusbar-attributes-color";
+                    return tone;
+                }
+            }
+        }
+    }
+
+    if (r_responds_main(bar, "foregroundColor")) {
+        uint64_t color = r_msg2_main(bar, "foregroundColor", 0, 0, 0, 0);
+        const SBTextTone tone = sb_tone_from_color(color);
+        if (tone != SBTextToneUnknown) {
+            *source = "statusbar-foreground";
+            return tone;
         }
     }
 
@@ -83,6 +160,14 @@ static SBTextTone sb_tone_from_status_bar(uint64_t bar, const char **source)
         const SBTextTone tone = sb_tone_from_style(style);
         if (tone != SBTextToneUnknown) {
             *source = "statusbar-style";
+            return tone;
+        }
+    }
+    if (r_responds_main(bar, "textColor")) {
+        uint64_t color = r_msg2_main(bar, "textColor", 0, 0, 0, 0);
+        const SBTextTone tone = sb_tone_from_color(color);
+        if (tone != SBTextToneUnknown) {
+            *source = "statusbar-textcolor";
             return tone;
         }
     }
@@ -150,6 +235,7 @@ static SBTextTone sb_tone_from_trait(uint64_t object, const char **source)
 }
 
 static _Atomic int gSBLastLoggedTone = 0;
+static _Atomic uintptr_t gSBLastLoggedSource = 0;
 
 uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
 {
@@ -167,10 +253,10 @@ uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
         const uint64_t bar = sb_visible_status_bar();
         tone = sb_tone_from_status_bar(bar, &source);
         if (tone == SBTextToneUnknown) {
-            tone = sb_tone_from_manager(&source);
+            tone = sb_tone_from_trait(bar, &source);
         }
         if (tone == SBTextToneUnknown) {
-            tone = sb_tone_from_trait(bar, &source);
+            tone = sb_tone_from_manager(&source);
         }
         if (tone == SBTextToneUnknown) {
             tone = sb_tone_from_trait(sb_shared_application(), &source);
@@ -183,11 +269,16 @@ uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
 
     const int previous = atomic_load_explicit(&gSBLastLoggedTone,
                                                memory_order_relaxed);
-    if (previous != (int)tone) {
+    const uintptr_t sourceToken = (uintptr_t)source;
+    const uintptr_t previousSource =
+        atomic_load_explicit(&gSBLastLoggedSource, memory_order_relaxed);
+    if (previous != (int)tone || previousSource != sourceToken) {
         int expected = previous;
         if (atomic_compare_exchange_strong_explicit(
                 &gSBLastLoggedTone, &expected, (int)tone,
                 memory_order_relaxed, memory_order_relaxed)) {
+            atomic_store_explicit(&gSBLastLoggedSource, sourceToken,
+                                  memory_order_relaxed);
             log_user("[STATUSBAR] text color %s (mode=%s source=%s)\n",
                      tone == SBTextToneBlack ? "black" : "white",
                      mode == StatusBarTextColorWhite ? "white" :

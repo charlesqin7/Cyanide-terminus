@@ -31,15 +31,22 @@ def body(text, signature):
         pos = start + len(signature)
 
 
-# Shared policy: Auto reads the visible native status-bar style first, then
-# falls back through UIStatusBarManager and the trait collection. Manual modes
-# are authoritative overrides.
+# Shared policy: Auto unwraps the SpringBoard status-bar wrapper and reads the
+# real status-bar style/color first, then falls back through traits and
+# UIStatusBarManager. Manual modes are authoritative overrides.
 assert "StatusBarTextColorAuto = 0" in HELPER_H
 assert "StatusBarTextColorWhite = 1" in HELPER_H
 assert "StatusBarTextColorBlack = 2" in HELPER_H
 assert "uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode);" in HELPER_H
 assert "statusBar" in HELPER and "statusBarWindow" in HELPER
 assert "styleAttributes" in HELPER and 'r_msg2_main(attrs, "style"' in HELPER
+assert "sb_unwrap_status_bar" in HELPER
+assert 'r_ivar_value(bar, "_statusBar")' in HELPER
+assert '"statusbar-attributes-color"' in HELPER
+assert '"statusbar-foreground"' in HELPER
+assert '"getRed:green:blue:alpha:"' in HELPER
+assert '"getWhite:alpha:"' in HELPER
+assert "luminance >= 0.5" in HELPER
 assert "statusBarResolvedStyle" in HELPER
 assert "r_main_window_scene()" in HELPER
 assert 'r_responds_main(manager, "statusBarStyle")' in HELPER
@@ -48,7 +55,7 @@ assert 'mode == StatusBarTextColorWhite ? "white"' in HELPER
 assert 'tone == SBTextToneBlack ? "blackColor" : "whiteColor"' in HELPER
 assert 'source = "fallback"' in HELPER
 assert "SBTextToneWhite = 1" in HELPER and "SBTextToneBlack = 2" in HELPER
-assert "style == 1" in HELPER and "style == 2" in HELPER
+assert "style == 1" in HELPER and "style == 2 || style == 3" in HELPER
 assert "atomic_compare_exchange_strong_explicit" in HELPER
 
 # NiceBar Lite: the text color is resolved on every live tick, while the label
