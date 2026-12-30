@@ -41,18 +41,8 @@ static uint64_t sb_unwrap_status_bar(uint64_t bar)
     return bar;
 }
 
-static uint64_t sb_visible_status_bar(void)
+static uint64_t sb_bar_from_window(uint64_t window)
 {
-    uint64_t app = sb_shared_application();
-    if (!r_is_objc_ptr(app)) return 0;
-
-    if (r_responds_main(app, "statusBar")) {
-        uint64_t bar = r_msg2_main(app, "statusBar", 0, 0, 0, 0);
-        if (r_is_objc_ptr(bar)) return sb_unwrap_status_bar(bar);
-    }
-    if (!r_responds_main(app, "statusBarWindow")) return 0;
-
-    uint64_t window = r_msg2_main(app, "statusBarWindow", 0, 0, 0, 0);
     if (!r_is_objc_ptr(window)) return 0;
     if (r_responds_main(window, "statusBar")) {
         uint64_t bar = r_msg2_main(window, "statusBar", 0, 0, 0, 0);
@@ -65,6 +55,38 @@ static uint64_t sb_visible_status_bar(void)
     uint64_t bar = r_msg2_main(window, "valueForKey:", key, 0, 0, 0);
     r_dlsym_call(R_TIMEOUT, "CFRelease", key, 0, 0, 0, 0, 0, 0, 0);
     return r_is_objc_ptr(bar) ? sb_unwrap_status_bar(bar) : 0;
+}
+
+static uint64_t sb_visible_status_bar(void)
+{
+    uint64_t app = sb_shared_application();
+    if (!r_is_objc_ptr(app)) return 0;
+
+    // SpringBoard exposes the status bar attached to the built-in display
+    // separately from UIApplication's local status bar. This is the one that
+    // actually renders over the foreground App (lara_tools uses it too).
+    if (r_responds_main(app, "statusBarForEmbeddedDisplay")) {
+        uint64_t bar = r_msg2_main(app, "statusBarForEmbeddedDisplay",
+                                   0, 0, 0, 0);
+        if (r_is_objc_ptr(bar)) return sb_unwrap_status_bar(bar);
+    }
+    if (r_responds_main(app, "statusBarWindowForEmbeddedDisplay")) {
+        uint64_t window = r_msg2_main(app, "statusBarWindowForEmbeddedDisplay",
+                                      0, 0, 0, 0);
+        uint64_t bar = sb_bar_from_window(window);
+        if (r_is_objc_ptr(bar)) return bar;
+    }
+
+    if (r_responds_main(app, "statusBar")) {
+        uint64_t bar = r_msg2_main(app, "statusBar", 0, 0, 0, 0);
+        if (r_is_objc_ptr(bar)) return sb_unwrap_status_bar(bar);
+    }
+    if (r_responds_main(app, "statusBarWindow")) {
+        uint64_t window = r_msg2_main(app, "statusBarWindow", 0, 0, 0, 0);
+        uint64_t bar = sb_bar_from_window(window);
+        if (r_is_objc_ptr(bar)) return bar;
+    }
+    return 0;
 }
 
 static SBTextTone sb_tone_from_style(long long style)
@@ -125,20 +147,23 @@ static SBTextTone sb_tone_from_status_bar(uint64_t bar, const char **source)
     if (r_responds_main(bar, "styleAttributes")) {
         uint64_t attrs = r_msg2_main(bar, "styleAttributes", 0, 0, 0, 0);
         if (r_is_objc_ptr(attrs)) {
+            // The concrete text color is authoritative. The style integer can
+            // still describe the base style while the live App's resolved
+            // content is rendered in the opposite tone.
+            if (r_responds_main(attrs, "textColor")) {
+                uint64_t color = r_msg2_main(attrs, "textColor", 0, 0, 0, 0);
+                const SBTextTone tone = sb_tone_from_color(color);
+                if (tone != SBTextToneUnknown) {
+                    *source = "statusbar-attributes-color";
+                    return tone;
+                }
+            }
             if (r_responds_main(attrs, "style")) {
                 const long long style =
                     (long long)r_msg2_main(attrs, "style", 0, 0, 0, 0);
                 const SBTextTone tone = sb_tone_from_style(style);
                 if (tone != SBTextToneUnknown) {
                     *source = "statusbar-attributes";
-                    return tone;
-                }
-            }
-            if (r_responds_main(attrs, "textColor")) {
-                uint64_t color = r_msg2_main(attrs, "textColor", 0, 0, 0, 0);
-                const SBTextTone tone = sb_tone_from_color(color);
-                if (tone != SBTextToneUnknown) {
-                    *source = "statusbar-attributes-color";
                     return tone;
                 }
             }
@@ -236,12 +261,14 @@ static SBTextTone sb_tone_from_trait(uint64_t object, const char **source)
 
 static _Atomic int gSBLastLoggedTone = 0;
 static _Atomic uintptr_t gSBLastLoggedSource = 0;
+static _Atomic unsigned long gSBPollCount = 0;
 
 uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
 {
     if (mode != StatusBarTextColorWhite && mode != StatusBarTextColorBlack) {
         mode = StatusBarTextColorAuto;
     }
+    const bool autoMode = mode == StatusBarTextColorAuto;
 
     SBTextTone tone = SBTextToneUnknown;
     const char *source = "manual";
@@ -283,6 +310,17 @@ uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
                      tone == SBTextToneBlack ? "black" : "white",
                      mode == StatusBarTextColorWhite ? "white" :
                      mode == StatusBarTextColorBlack ? "black" : "auto",
+                     source);
+        }
+    }
+
+    if (autoMode) {
+        const unsigned long poll =
+            atomic_fetch_add_explicit(&gSBPollCount, 1,
+                                      memory_order_relaxed) + 1;
+        if (poll % 20 == 0) {
+            log_user("[STATUSBAR] auto poll #%lu tone=%s source=%s\n",
+                     poll, tone == SBTextToneBlack ? "black" : "white",
                      source);
         }
     }

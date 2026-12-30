@@ -42,11 +42,15 @@ assert "statusBar" in HELPER and "statusBarWindow" in HELPER
 assert "styleAttributes" in HELPER and 'r_msg2_main(attrs, "style"' in HELPER
 assert "sb_unwrap_status_bar" in HELPER
 assert 'r_ivar_value(bar, "_statusBar")' in HELPER
+assert "statusBarForEmbeddedDisplay" in HELPER
+assert "statusBarWindowForEmbeddedDisplay" in HELPER
+assert "sb_bar_from_window" in HELPER
 assert '"statusbar-attributes-color"' in HELPER
 assert '"statusbar-foreground"' in HELPER
 assert '"getRed:green:blue:alpha:"' in HELPER
 assert '"getWhite:alpha:"' in HELPER
 assert "luminance >= 0.5" in HELPER
+assert HELPER.index('"statusbar-attributes-color"') < HELPER.index('"statusbar-attributes";')
 assert "statusBarResolvedStyle" in HELPER
 assert "r_main_window_scene()" in HELPER
 assert 'r_responds_main(manager, "statusBarStyle")' in HELPER
@@ -57,6 +61,7 @@ assert 'source = "fallback"' in HELPER
 assert "SBTextToneWhite = 1" in HELPER and "SBTextToneBlack = 2" in HELPER
 assert "style == 1" in HELPER and "style == 2 || style == 3" in HELPER
 assert "atomic_compare_exchange_strong_explicit" in HELPER
+assert "auto poll #%lu tone=%s source=%s" in HELPER
 
 # NiceBar Lite: the text color is resolved on every live tick, while the label
 # itself is transparent with no border.
