@@ -7304,6 +7304,14 @@ Set the names in the tweak's settings. The first run finds your carriers, or typ
 		<string>选择效果…</string>
 		<key>Cylinder</key>
 		<string>Cylinder</string>
+		<key>Text Color</key>
+		<string>文字颜色</string>
+		<key>Choose Text Color…</key>
+		<string>选择文字颜色…</string>
+		<key>Status Bar Text Color</key>
+		<string>状态栏文字颜色</string>
+		<key>Auto follows the native status bar. White and Black override it for StatBar, NSBar and NiceBar Lite.</key>
+		<string>自动跟随原生状态栏。白色和黑色会覆盖 StatBar、NSBar 和 NiceBar Lite 的文字颜色。</string>
 	</dict>
 </dict>
 </plist>
