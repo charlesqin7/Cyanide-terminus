@@ -3,19 +3,43 @@
 
 Ending the process with the socket carrier open panics in sbflush
 (uipc_socket2.c): panic-full-2026-12-28-183155, -183656 and -192151.
+The same panic reaches the live-tweak path when a backgrounded app with an
+active socket carrier is terminated by iOS.
 """
+import re
 from pathlib import Path
-src = (Path(__file__).resolve().parents[2] / "Cyanide/SettingsViewController.m").read_text()
+src = (Path(__file__).resolve().parents[2] / "Cyanide/SettingsViewController.m").read_text(encoding="utf-8")
 def body(sig):
     at = src.index(sig + "\n{"); return src[at:src.index("\n}\n", at)]
-idle = body("static BOOL settings_terminus_close_if_idle(void)")
-assert idle.index("settings_try_claim_action_slot()") < idle.index("kernel_session_shutdown()") < idle.index("settings_release_actions_lock()")
-for guard in ("g_app_in_background", "!g_springboard_rc_ready", "!settings_any_registered_live_loop_running()", "remote_call_inflight_count() == 0"):
-    assert idle.index(guard) < idle.index("kernel_session_shutdown()"), guard
-close = body("static void settings_terminus_close_for_background(void)")
-assert "expirationHandler" in close and close.count("settings_terminus_close_if_idle()") == 2 and close.count("endTask()") + close.count(", endTask)") == 2
+
+safety = body("static void settings_terminus_background_safety_cleanup(const char *reason)")
+assert "settings_request_all_live_loops_stop(" in safety
+assert safety.index("settings_request_all_live_loops_stop(") < safety.index("settings_wait_live_loops_stopped_for_switch(")
+assert safety.index("settings_wait_live_loops_stopped_for_switch(") < safety.index("settings_stop_springboard_tweaks_locked(")
+assert safety.index("settings_stop_springboard_tweaks_locked(") < safety.index("kernel_session_shutdown()")
+assert "g_settings_preserve_persistent_tweaks = 1" in safety
+assert "settings_destroy_springboard_remote_call_locked_internal_ex(" in safety
+assert '"Terminus background safety", NO, YES);' in safety
+assert "cleanupOnTermination" in safety
+assert "settings_mark_tweak_applied(entry->key, NO);" in safety
+assert "pm_teardown_fastkill_session_for_terminate(" in safety
+assert "ds_keepalive_release_idle();" in safety
+assert "expirationHandler" in safety
+assert "g_terminus_background_safety_running" in safety
+cleanup_state = body("static BOOL settings_cleanup_in_progress(void)")
+assert "g_terminus_background_safety_running != 0" in cleanup_state
+
 enter = body("void settings_application_did_enter_background(void)")
-assert "settings_terminus_close_for_background();" in enter
+entered = enter.index('settings_terminus_background_safety_cleanup("entered background");')
+assert entered < enter.index("settings_arm_terminus_live_duo_session();")
+assert re.search(r'settings_terminus_background_safety_cleanup\("entered background"\);\s*return;', enter)
+
+screen = body("static void settings_krw_follow_screen_transition(void)")
+assert 'settings_terminus_background_safety_cleanup("screen asleep");' in screen
+
+detach = body("void settings_detach_krw_for_background(void)")
+assert 'settings_terminus_background_safety_cleanup("background");' in detach
+
 term = body("void settings_best_effort_termination_cleanup(const char *reason)")
 skipped = term[term.index("if (!locked)"):]
 assert skipped.index("kernel_session_shutdown()") < skipped.index("return;")

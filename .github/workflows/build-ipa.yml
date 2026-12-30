@@ -1,0 +1,69 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      scheme:
+        description: "Xcode scheme to build"
+        required: false
+        default: "Cyanide"
+        type: choice
+        options:
+          - Cyanide
+          - CyanideVPhone
+      archs:
+        description: "Target architecture"
+        required: false
+        default: "arm64e"
+        type: string
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+
+jobs:
+  build:
+    # GitHub-hosted macOS arm64 capacity is frequently exhausted (jobs can be
+    # cancelled after 15 minutes without a runner). The Intel macOS 26 image
+    # has Xcode 26 and cross-builds the arm64e IPA reliably.
+    runs-on: macos-26-intel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select latest Xcode
+        run: |
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v beta | sort -V | tail -n 1 || true)"
+          if [ -z "$LATEST_XCODE" ]; then
+            LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          echo "Selecting: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install ldid (for CyanideVPhone)
+        if: ${{ inputs.scheme == 'CyanideVPhone' }}
+        run: brew install ldid
+
+      - name: Build unsigned IPA
+        env:
+          SCHEME: ${{ inputs.scheme || 'Cyanide' }}
+          ARCHS: ${{ inputs.archs || 'arm64e' }}
+        run: ./build.sh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.scheme || 'Cyanide' }}-IPA
+          path: |
+            build/Cyanide-*.ipa
+            build/CyanideVPhone-*.ipa
+          if-no-files-found: error
+          retention-days: 14

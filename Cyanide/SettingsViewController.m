@@ -1325,6 +1325,7 @@ static volatile int g_screen_locked = 0;
 static volatile int g_screen_lock_state_logged = 0;
 static volatile int g_settings_termination_cleanup_started = 0;
 static volatile int g_settings_cleanup_running = 0;
+static volatile int g_terminus_background_safety_running = 0;
 static volatile uint64_t g_sbc_live_apply_generation = 0;
 static UIBackgroundTaskIdentifier g_statbar_bg_task = (UIBackgroundTaskIdentifier)-1;
 static int g_springboard_blanked_notify_token = NOTIFY_TOKEN_INVALID;
@@ -1900,6 +1901,8 @@ static void settings_notify_remote_call_state_changed(void);
 static void settings_notify_remote_call_state_changed_preserving_applied(BOOL preserveApplied);
 static void settings_request_all_live_loops_stop(const char *reason);
 static void settings_clear_hide_home_bar_respring_pending(void);
+static BOOL settings_terminus_local_carrier_active(void);
+static void settings_terminus_background_safety_cleanup(const char *reason);
 
 static BOOL settings_should_log_statbar_tick(NSUInteger tick) {
     // One-shot: log the very first tick so the user can see the loop took
@@ -2142,6 +2145,14 @@ static void settings_krw_follow_screen_transition(void)
     if (prev == now) return;   // no transition
 
     if (now == 0) {
+        // iOS 27 Terminus: a local socket carrier must be restored by
+        // krw_deinit before iOS can suspend or kill us. The old background
+        // detach only parked/exited the primitive and left the carrier live;
+        // do the full safe close whenever the screen goes to sleep.
+        if (settings_terminus_local_carrier_active()) {
+            settings_terminus_background_safety_cleanup("screen asleep");
+            return;
+        }
         // Screen asleep: hand the primitive to launchd BEFORE the app suspends,
         // so it survives screen-off. Do it even on the FIRST observation
         // (prev < 0): a suspended app holding live socket fds loses the primitive
@@ -2809,6 +2820,7 @@ static __thread BOOL t_settings_restart_prep_opening;
 static BOOL settings_cleanup_in_progress(void)
 {
     return g_settings_cleanup_running != 0 ||
+           g_terminus_background_safety_running != 0 ||
            g_settings_respring_cleanup_running != 0 ||
            g_settings_reboot_running != 0;
 }
@@ -4197,6 +4209,10 @@ static void settings_install_terminus_helper_for_background(void)
 // Drain app-owned remote calls, then arrange Terminus helper recovery.
 void settings_detach_krw_for_background(void)
 {
+    if (settings_terminus_local_carrier_active()) {
+        settings_terminus_background_safety_cleanup("background");
+        return;
+    }
     if (!g_kexploit_done) return;
     excport_teardown_bypass_begin("background-detach");
     if (kFastKillTeardownOnBackground)
@@ -7499,55 +7515,145 @@ static void settings_keepalive_idle_watch(uint64_t generation, NSUInteger idleCh
     });
 }
 
-// iOS 27: kernel access changes a socket queue of this process, and only
-// krw_deinit puts it back. iOS ends a suspended app without telling it; the
-// kernel then closes that socket and panics (sbflush, uipc_socket2.c). So give
-// kernel access up before Cyanide is suspended, once nothing uses it.
-static const int64_t kTerminusBackgroundGraceSeconds = 10;   // short app switches keep it
-static _Atomic uint64_t g_terminus_background_generation = 0;
-
-static BOOL settings_terminus_close_if_idle(void)
+// iOS 27 Terminus owns a socket queue of this process while it is active, and
+// only krw_deinit restores it. The persistent-helper handoff is unavailable on
+// every supported target, so leaving that carrier live across backgrounding or
+// screen sleep lets iOS terminate Cyanide with the queue still patched. The
+// kernel then closes the socket and panics in sbflush (uipc_socket2.c:1768).
+//
+// Stop the app-side live loops, release the SpringBoard target session and
+// close kernel access before returning to iOS. One-shot/durable SpringBoard
+// tweaks stay applied; live-loop tweaks need a fresh Run when Cyanide returns.
+// A helper client is different: the helper process owns the carrier, so this
+// app may be suspended without leaving a patched socket behind.
+static BOOL settings_terminus_local_carrier_active(void)
 {
-    if (settings_try_claim_action_slot() != kSettingsLockFree) return NO;
-    BOOL closed = NO;
-    @try {
-        if (g_app_in_background && !g_springboard_rc_ready && !settings_cleanup_in_progress() &&
-            !settings_any_registered_live_loop_running() &&
-            remote_call_inflight_count() == 0 && remote_call_helper_unaccounted_count() == 0) {
-            closed = kernel_session_shutdown();
-            g_kexploit_done = NO;
-            kutils_reset_self_cache();
-            settings_notify_remote_call_state_changed_preserving_applied(YES);
-            printf("[SETTINGS] background: kernel access closed=%d\n", closed);
-        }
-    } @finally {
-        settings_release_actions_lock();
-    }
-    return closed;
+    if (terminus_backend_is_helper_client()) return NO;
+    return g_kexploit_done || terminus_backend_is_active();
 }
 
-static void settings_terminus_close_for_background(void)
+static void settings_terminus_background_safety_cleanup(const char *reason)
 {
-    if (!terminus_backend_is_active() || terminus_backend_is_helper_client()) return;
-    uint64_t generation = ++g_terminus_background_generation;
+    if (!settings_terminus_local_carrier_active()) return;
+    if (settings_cleanup_in_progress()) {
+        printf("[SETTINGS] Terminus background safety: another cleanup is in progress\n");
+        return;
+    }
+    if (__sync_lock_test_and_set(&g_terminus_background_safety_running, 1)) {
+        printf("[SETTINGS] Terminus background safety cleanup already running\n");
+        return;
+    }
+
+    const char *why = reason ?: "background";
+    printf("[SETTINGS] Terminus background safety: closing kernel access (%s)\n", why);
+
     __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
     void (^endTask)(void) = ^{   // main queue only
         if (task == UIBackgroundTaskInvalid) return;
         [UIApplication.sharedApplication endBackgroundTask:task];
         task = UIBackgroundTaskInvalid;
     };
-    task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"Close kernel access"
-                                                      expirationHandler:^{
-        (void)settings_terminus_close_if_idle();
-        endTask();
-    }];
+    task = [UIApplication.sharedApplication
+        beginBackgroundTaskWithName:@"Terminus background safety"
+        expirationHandler:^{
+            endTask();
+        }];
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        sleep((unsigned)kTerminusBackgroundGraceSeconds);
-        // A run can outlast the grace time: wait for it, however long.
-        while (generation == g_terminus_background_generation && g_app_in_background &&
-               terminus_backend_is_active() && !settings_terminus_close_if_idle())
-            usleep(500000);
-        dispatch_async(dispatch_get_main_queue(), endTask);
+        @autoreleasepool {
+            BOOL locked = NO;
+            BOOL bypass = NO;
+            @try {
+                // Close the live-call window first, then let every loop leave
+                // before the SpringBoard session is torn down.
+                __sync_add_and_fetch(&g_background_live_generation, 1);
+                excport_gate_set_background_live(false);
+                settings_request_all_live_loops_stop("Terminus background safety");
+                settings_end_statbar_background_task_async("Terminus background safety");
+                settings_wait_live_loops_stopped_for_switch("Terminus background safety");
+
+                // The worker performs the teardown that closes the carrier, so
+                // only its own exception-port operations may pass the gate.
+                excport_teardown_bypass_begin("Terminus background safety");
+                bypass = YES;
+
+                locked = settings_acquire_actions_lock_wait(
+                    "Terminus background safety", 20ULL * 1000000ULL);
+                if (!locked) {
+                    // A run is still holding the action slot. Ask its remote
+                    // call to stop, then give it one last bounded chance to
+                    // drain before deciding whether teardown is safe.
+                    remote_call_request_stop("Terminus background safety");
+                    locked = settings_acquire_actions_lock_wait(
+                        "Terminus background safety", 5ULL * 1000000ULL);
+                }
+
+                if (locked) {
+                    @synchronized (settings_rc_lock()) {
+                        if (g_springboard_rc_ready) {
+                            // Stop live loops/JS runners, but keep one-shot
+                            // tweaks that live in SpringBoard on their own.
+                            g_settings_preserve_persistent_tweaks = 1;
+                            @try {
+                                settings_stop_springboard_tweaks_locked(
+                                    "Terminus background safety", NO);
+                            } @finally {
+                                g_settings_preserve_persistent_tweaks = 0;
+                            }
+                            // Notify after the live keys are marked pending
+                            // below; keep the durable tweaks' applied state.
+                            settings_destroy_springboard_remote_call_locked_internal_ex(
+                                "Terminus background safety", NO, YES);
+                        } else {
+                            settings_forget_springboard_tweak_state_locked();
+                        }
+                    }
+
+                    // A stopped live tweak must be applied again after this
+                    // Run dies. Durable (cleanupOnTermination == NO) entries
+                    // were preserved above and stay applied.
+                    settings_each_springboard_cleanup_entry(
+                        ^(const SettingsSpringBoardTweakCleanupEntry *entry) {
+                        if (!entry->cleanupOnTermination || !entry->key) return;
+                        settings_mark_tweak_applied(entry->key, NO);
+                    });
+
+                    // Restore any launchd thread while KRW is still available,
+                    // then put the Terminus socket queue back before the app
+                    // can be suspended.
+                    pm_teardown_fastkill_session_for_terminate(
+                        "Terminus background safety");
+                    remote_call_retry_pending_cleanup();
+                    BOOL kernelClosed = kernel_session_shutdown();
+                    g_kexploit_done = NO;
+                    g_springboard_rc_ready = 0;
+                    g_springboard_sandbox_escaped = 0;
+                    kutils_reset_self_cache();
+                    ds_keepalive_release_idle();
+                    settings_notify_remote_call_state_changed_preserving_applied(YES);
+                    settings_notify_package_queue_changed_async();
+
+                    printf("[SETTINGS] Terminus background safety complete: "
+                           "kernel_closed=%d live tweaks stopped\n", kernelClosed);
+                    if (kernelClosed) {
+                        log_user("[OK] Kernel access closed; live tweaks need a new Run.\n");
+                    } else {
+                        log_user("[WARN] Terminus background cleanup did not finish. "
+                                 "Keep Cyanide open and restart the device soon.\n");
+                    }
+                } else {
+                    printf("[WARN] Terminus background safety: an action is still "
+                           "active, carrier retained — do not close Cyanide\n");
+                    log_user("[WARN] Could not close kernel access before background: "
+                             "an action is still running. Do not close Cyanide.\n");
+                }
+            } @finally {
+                if (locked) settings_release_actions_lock();
+                if (bypass) excport_teardown_bypass_end("Terminus background safety");
+                __sync_lock_release(&g_terminus_background_safety_running);
+                dispatch_async(dispatch_get_main_queue(), endTask);
+            }
+        }
     });
 }
 
@@ -7657,6 +7763,15 @@ void settings_application_did_enter_background(void)
 
     if (settings_cleanup_in_progress()) return;
 
+    // iOS 27 Terminus: never keep the local socket carrier across the
+    // background transition. The old path armed Keep Alive/background live
+    // calls here and only closed when idle, so a killed process left the
+    // patched socket queue behind and panicked in sbflush.
+    if (settings_terminus_local_carrier_active()) {
+        settings_terminus_background_safety_cleanup("entered background");
+        return;
+    }
+
     settings_arm_terminus_live_duo_session();
 
     // Round 6: tear down the warm fastkill session on EVERY backgrounding —
@@ -7694,7 +7809,6 @@ void settings_application_did_enter_background(void)
     // Hold the window until Cyanide's in-flight RemoteCall ops have drained,
     // then release it (background queue; passive poll — no shared-state touch).
     settings_safe_detach_drain_and_end(safeDetach, "backgrounding");
-    settings_terminus_close_for_background();
 
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     BOOL themerLiveNeeded =
