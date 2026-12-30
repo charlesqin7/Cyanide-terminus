@@ -31,9 +31,9 @@ def body(text, signature):
         pos = start + len(signature)
 
 
-# Shared policy: Auto unwraps the SpringBoard status-bar wrapper and reads the
-# real status-bar style/color first, then falls back through traits and
-# UIStatusBarManager. Manual modes are authoritative overrides.
+# Shared policy: Auto reads the live clock label from SpringBoard's embedded
+# status-bar manager, then falls back through style requests, status-bar
+# attributes, traits and UIStatusBarManager. Manual modes are overrides.
 assert "StatusBarTextColorAuto = 0" in HELPER_H
 assert "StatusBarTextColorWhite = 1" in HELPER_H
 assert "StatusBarTextColorBlack = 2" in HELPER_H
@@ -45,6 +45,32 @@ assert 'r_ivar_value(bar, "_statusBar")' in HELPER
 assert "statusBarForEmbeddedDisplay" in HELPER
 assert "statusBarWindowForEmbeddedDisplay" in HELPER
 assert "sb_bar_from_window" in HELPER
+assert "SBWindowSceneStatusBarManager" in HELPER
+assert 'r_responds_main(cls, "windowSceneStatusBarManagerForEmbeddedDisplay")' in HELPER
+assert "sb_status_bar_manager" in HELPER
+assert 'r_msg2_main(manager, "statusBar"' in HELPER
+assert "sb_clock_label_color" in HELPER
+assert "sb_manager_style_request_color" in HELPER
+assert "nativeColor = sb_clock_label_color(manager, &source)" in HELPER
+assert "if (r_is_objc_ptr(nativeColor)) return nativeColor;" in HELPER
+assert "sb_collect_statusbar_labels" in HELPER
+assert 'r_class("STUIStatusBarStringView")' in HELPER
+assert 'r_class("_UIStatusBarStringView")' in HELPER
+assert 'r_class("UILabel")' in HELPER
+assert 'r_msg2_main_retained(view, "subviews")' in HELPER
+assert "r_array_items_of_class(subviews, 0, children, 64)" in HELPER
+assert "r_release(subviews)" in HELPER
+assert "sb_label_has_clock_text" in HELPER
+assert "strchr(buffer, ':')" in HELPER
+assert '"statusbar-clock-color"' in HELPER
+assert '"statusbar-label-color"' in HELPER
+assert '"statusbar-style-request-color"' in HELPER
+assert '"statusbar-style-request"' in HELPER
+assert "frontmostStatusBarStyleRequest" in HELPER
+assert "leadingStatusBarStyleRequest" in HELPER
+assert "trailingStatusBarStyleRequest" in HELPER
+assert "resolvedStyle" in HELPER
+assert HELPER.index('"statusbar-clock-color"') < HELPER.index('"statusbar-attributes-color"')
 assert '"statusbar-attributes-color"' in HELPER
 assert '"statusbar-foreground"' in HELPER
 assert '"getRed:green:blue:alpha:"' in HELPER
