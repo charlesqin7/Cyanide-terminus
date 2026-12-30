@@ -1597,7 +1597,7 @@ bool nicebarlite_apply_in_session(NiceBarLiteConfig config)
         BOOL networkSpeed = nbl_slot_is_network_speed(config.slots[i]);
         uint64_t styleStartUs = nbl_now_us();
         if (r_is_objc_ptr(textColor)) {
-            r_msg2_main(label, "setTextColor:", textColor, 0, 0, 0, 0);
+            r_msg2_main(label, "setTextColor:", textColor, 0, 0, 0);
         }
         r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", networkSpeed ? 0 : 1, 0, 0, 0);
         unsigned long long styleMs = nbl_elapsed_ms_since(styleStartUs);
