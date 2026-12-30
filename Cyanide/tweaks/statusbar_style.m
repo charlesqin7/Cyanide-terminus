@@ -45,7 +45,7 @@ static uint64_t sb_visible_status_bar(void)
     // UIStatusBarWindow keeps its status bar in the private _statusBar ivar.
     uint64_t key = r_cfstr("statusBar");
     if (!key) return 0;
-    uint64_t bar = r_msg2_main(window, "valueForKey:", key, 0, 0, 0, 0);
+    uint64_t bar = r_msg2_main(window, "valueForKey:", key, 0, 0, 0);
     r_dlsym_call(R_TIMEOUT, "CFRelease", key, 0, 0, 0, 0, 0, 0, 0);
     return r_is_objc_ptr(bar) ? bar : 0;
 }
