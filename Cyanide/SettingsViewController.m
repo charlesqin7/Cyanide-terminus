@@ -4352,6 +4352,7 @@ static NSString *settings_nicebar_system_name(NSInteger item)
         case NiceBarLiteSystemCurrentIP: return @"Current IP";
         case NiceBarLiteSystemFreeDisk: return @"Free Disk";
         case NiceBarLiteSystemThermalState: return @"Thermal State";
+        case NiceBarLiteSystemVPN: return @"VPN";
     }
     return @"System";
 }

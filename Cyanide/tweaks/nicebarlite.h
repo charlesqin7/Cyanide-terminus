@@ -42,7 +42,8 @@ typedef enum {
     NiceBarLiteSystemCurrentIP = 8,
     NiceBarLiteSystemFreeDisk = 9,
     NiceBarLiteSystemThermalState = 10,
-    NiceBarLiteSystemLast = NiceBarLiteSystemThermalState
+    NiceBarLiteSystemVPN = 11,
+    NiceBarLiteSystemLast = NiceBarLiteSystemVPN
 } NiceBarLiteSystemItem;
 
 typedef struct {

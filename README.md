@@ -289,7 +289,8 @@ SpringBoard and related daemons to break things on other releases.
   [`d1y/cyanide-ios`](https://github.com/d1y/cyanide-ios).
 - **NiceBar Lite**: configurable status-bar-adjacent labels for custom text,
   date/time formats, battery, memory, traffic, uptime, IP address, disk,
-  thermal state, and other live readouts. Ported from
+  thermal state, VPN status (shown only while a VPN tunnel is active), and
+  other live readouts. Ported from
   [`d1y/cyanide-ios`](https://github.com/d1y/cyanide-ios).
 
 ### Home Screen Layout

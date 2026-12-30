@@ -77,6 +77,8 @@ static const bool kNBLDebugLogging = false;
 static const unsigned long long kNBLSlowLogMs = 100;
 static const uint64_t kNBLFullTraceTicks = 3;
 static const uint64_t kNBLTrafficPersistIntervalUS = 5000000ULL;
+static const uint64_t kNBLVPNPollIntervalUS = 250000ULL;
+static const uint64_t kNBLVPNHideGraceUS = 1500000ULL;
 
 #define NBL_DEBUG_LOG(fmt, ...) do { \
     if (kNBLDebugLogging) log_user(fmt, ##__VA_ARGS__); \
@@ -195,6 +197,7 @@ static const char *nbl_system_item_name(int item)
         case NiceBarLiteSystemCurrentIP: return "current-ip";
         case NiceBarLiteSystemFreeDisk: return "free-disk";
         case NiceBarLiteSystemThermalState: return "thermal-state";
+        case NiceBarLiteSystemVPN: return "vpn";
         default: return "unknown";
     }
 }
@@ -365,6 +368,93 @@ static int nbl_read_uptime_minutes(void)
     time_t now = time(NULL);
     if (now <= boot.tv_sec) return -1;
     return (int)((now - boot.tv_sec) / 60);
+}
+
+static bool nbl_vpn_interface_name(const char *name)
+{
+    if (!name) return false;
+    return strncmp(name, "utun", 4) == 0 ||
+           strncmp(name, "ppp", 3) == 0 ||
+           strncmp(name, "ipsec", 5) == 0;
+}
+
+/*
+ * Consumer packet tunnels conventionally receive a private, CGNAT, or
+ * RFC 2544 benchmark IPv4 address. iOS also keeps system utun interfaces
+ * around with no VPN; their public IPv4/ULA addresses must not light the
+ * badge. This is deliberately conservative: IPv6-only and public-address
+ * tunnels are not treated as VPNs.
+ */
+static bool nbl_vpn_tunnel_ipv4(uint32_t networkAddress)
+{
+    const uint32_t addr = ntohl(networkAddress);
+    const unsigned int a = (addr >> 24) & 0xffu;
+    const unsigned int b = (addr >> 16) & 0xffu;
+    if (a == 10) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 100 && b >= 64 && b <= 127) return true;   /* CGNAT, e.g. Tailscale */
+    if (a == 198 && (b == 18 || b == 19)) return true;  /* common proxy TUN pool */
+    return false;
+}
+
+/* -1: query failed, 0: no VPN tunnel, 1: an active VPN-style tunnel. */
+static int nbl_query_active_vpn(void)
+{
+    struct ifaddrs *head = NULL;
+    if (getifaddrs(&head) != 0) return -1;
+
+    const unsigned int requiredFlags = IFF_UP | IFF_RUNNING;
+    int active = 0;
+    for (struct ifaddrs *ifa = head; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET) continue;
+        if ((ifa->ifa_flags & requiredFlags) != requiredFlags) continue;
+        if ((ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
+        if (!nbl_vpn_interface_name(ifa->ifa_name)) continue;
+        const struct sockaddr_in *addr =
+            (const struct sockaddr_in *)ifa->ifa_addr;
+        if (!nbl_vpn_tunnel_ipv4(addr->sin_addr.s_addr)) continue;
+        active = 1;
+        break;
+    }
+    freeifaddrs(head);
+    return active;
+}
+
+/*
+ * Show immediately, but keep the badge up across the short gap in which a
+ * VPN reconnects. This avoids flicker without delaying the first appearance.
+ */
+static bool nbl_vpn_indicator_visible(void)
+{
+    static bool visible = false;
+    static uint64_t lastPollUs = 0;
+    static uint64_t lastActiveUs = 0;
+    const uint64_t nowUs = nbl_now_us();
+
+    if (lastPollUs != 0 && nowUs >= lastPollUs &&
+        nowUs - lastPollUs < kNBLVPNPollIntervalUS) {
+        return visible;
+    }
+
+    const int state = nbl_query_active_vpn();
+    if (state < 0) return visible;
+    lastPollUs = nowUs;
+
+    if (state > 0) {
+        lastActiveUs = nowUs;
+        if (!visible) {
+            visible = true;
+            log_user("[NICEBARLITE] VPN indicator shown\n");
+        }
+    } else if (visible &&
+               (lastActiveUs == 0 || nowUs < lastActiveUs ||
+                nowUs - lastActiveUs >= kNBLVPNHideGraceUS)) {
+        visible = false;
+        log_user("[NICEBARLITE] VPN indicator hidden\n");
+    }
+    return visible;
 }
 
 static bool nbl_read_net_totals(uint64_t *ibytes, uint64_t *obytes)
@@ -914,6 +1004,8 @@ static NSString *nbl_system_text(int item, bool celsius, const char *language)
             return nbl_free_disk_text();
         case NiceBarLiteSystemThermalState:
             return nbl_thermal_state_text(language);
+        case NiceBarLiteSystemVPN:
+            return nbl_vpn_indicator_visible() ? @"VPN" : @"";
         default:
             return @"--";
     }

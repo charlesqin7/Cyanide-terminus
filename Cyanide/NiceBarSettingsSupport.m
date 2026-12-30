@@ -343,6 +343,7 @@ NSString *CyanideNiceBarSystemName(NSInteger item)
         case NiceBarLiteSystemCurrentIP: return @"Current IP";
         case NiceBarLiteSystemFreeDisk: return @"Free disk";
         case NiceBarLiteSystemThermalState: return @"Thermal state";
+        case NiceBarLiteSystemVPN: return @"VPN";
     }
     return @"System";
 }
@@ -361,6 +362,7 @@ NSString *CyanideNiceBarSystemDescription(NSInteger item)
         case NiceBarLiteSystemCurrentIP: return @"Current Wi-Fi IPv4 address.";
         case NiceBarLiteSystemFreeDisk: return @"Available storage.";
         case NiceBarLiteSystemThermalState: return @"Device heat level.";
+        case NiceBarLiteSystemVPN: return @"Shows a VPN badge while a VPN tunnel is active.";
     }
     return @"System status item.";
 }
