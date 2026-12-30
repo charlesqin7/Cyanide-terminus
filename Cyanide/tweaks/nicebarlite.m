@@ -1718,6 +1718,21 @@ bool nicebarlite_apply_in_session(NiceBarLiteConfig config)
     return ok;
 }
 
+bool nicebarlite_update_text_color_in_session(uint64_t textColor)
+{
+    if (!r_is_objc_ptr(textColor)) return false;
+    bool any = false;
+    bool ok = true;
+    for (int i = 0; i < NiceBarLiteSlotCount; i++) {
+        const uint64_t label = gNBLLabels[i];
+        if (!r_is_objc_ptr(label)) continue;
+        any = true;
+        r_msg2_main(label, "setTextColor:", textColor, 0, 0, 0);
+        ok = ok && r_last_main_ok();
+    }
+    return any && ok;
+}
+
 bool nicebarlite_stop_in_session(void)
 {
     uint64_t UIApplication = r_class("UIApplication");

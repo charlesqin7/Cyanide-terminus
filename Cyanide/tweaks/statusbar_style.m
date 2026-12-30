@@ -10,6 +10,7 @@
 
 #import <Foundation/Foundation.h>
 #import <stdatomic.h>
+#import <pthread.h>
 #import <stdio.h>
 #import <string.h>
 
@@ -271,16 +272,12 @@ static bool sb_label_has_clock_text(uint64_t label)
 }
 
 /*
- * Read the color of the live native clock label. The embedded display status
- * bar manager owns the wrapper whose labels are rendered over the foreground
- * App. This is the same hierarchy the Lightsaber status-bar scripts walk.
+ * Read the color of the live native clock label in one UIStatusBar view tree.
+ * Callers pass the specific bar they want (the Home/Lock bar or the App scene's
+ * own bar); this function itself does not infer which bar is visible.
  */
-static uint64_t sb_clock_label_color(uint64_t manager, const char **source)
+static uint64_t sb_bar_label_color(uint64_t bar, const char **source)
 {
-    if (!r_is_objc_ptr(manager) || !r_responds_main(manager, "statusBar")) {
-        return 0;
-    }
-    const uint64_t bar = r_msg2_main(manager, "statusBar", 0, 0, 0, 0);
     if (!r_is_objc_ptr(bar)) return 0;
     const uint64_t isKindSelector = r_sel("isKindOfClass:");
     if (!isKindSelector) return 0;
@@ -321,6 +318,16 @@ static uint64_t sb_clock_label_color(uint64_t manager, const char **source)
         return fallbackColor;
     }
     return 0;
+}
+
+static uint64_t sb_clock_label_color(uint64_t manager, const char **source)
+{
+    if (!r_is_objc_ptr(manager) || !r_responds_main(manager, "statusBar")) {
+        return 0;
+    }
+    const uint64_t bar = r_msg2_main(manager, "statusBar", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(bar)) return 0;
+    return sb_bar_label_color(bar, source);
 }
 
 static uint64_t sb_manager_style_request_color(uint64_t manager,
@@ -489,6 +496,11 @@ static SBTextTone sb_tone_from_trait(uint64_t object, const char **source)
  *   SBDeviceApplicationSceneHandle.currentEffectiveStatusBarStyleRequest
  * SBWindowSceneStatusBarManager.statusBar is SpringBoard's Home/Lock/System
  * bar and must not be used while an App is foreground.
+ * Automatic/inherited styles (0/4/64/128) are resolved from the App scene's
+ * own reuse-pool status bar, whose concrete label color is already resolved.
+ * Only a unique effectively-foreground handle is used; an ambiguous set falls
+ * through to the manager chain. An unresolved App keeps its own last resolved
+ * tone instead of reusing another App's color or guessing from brightness.
  */
 typedef struct {
     int handleCount;
@@ -500,7 +512,11 @@ typedef struct {
     long long requestStyle;
     long long handleStyle;
     long long providerStyle;
+    int nativeBar;
+    int nativeBarCount;
+    const char *nativeBarSource;
     char bundle[48];
+    char scene[96];
     const char *stage;
 } SBAdaptiveProbe;
 
@@ -511,9 +527,58 @@ static void sb_probe_init(SBAdaptiveProbe *probe, const char *stage)
     probe->requestStyle = -1;
     probe->handleStyle = -1;
     probe->providerStyle = -1;
+    probe->nativeBarCount = -1;
+    probe->nativeBarSource = "none";
     probe->bundle[0] = '?';
     probe->bundle[1] = '\0';
+    probe->scene[0] = '?';
+    probe->scene[1] = '\0';
     probe->stage = stage;
+}
+
+static pthread_mutex_t gSBLastAppToneLock = PTHREAD_MUTEX_INITIALIZER;
+static int gSBLastAppTone = 0;
+static char gSBLastAppScene[96] = {0};
+
+static void sb_last_app_tone_clear(void)
+{
+    pthread_mutex_lock(&gSBLastAppToneLock);
+    gSBLastAppTone = 0;
+    gSBLastAppScene[0] = '\0';
+    pthread_mutex_unlock(&gSBLastAppToneLock);
+}
+
+static void sb_last_app_tone_store(SBTextTone tone, const char *scene)
+{
+    const bool validTone =
+        tone == SBTextToneWhite || tone == SBTextToneBlack;
+    const bool validScene =
+        scene && scene[0] && !(scene[0] == '?' && scene[1] == '\0');
+    pthread_mutex_lock(&gSBLastAppToneLock);
+    if (validTone && validScene) {
+        gSBLastAppTone = (int)tone;
+        snprintf(gSBLastAppScene, sizeof(gSBLastAppScene), "%s", scene);
+    } else {
+        gSBLastAppTone = 0;
+        gSBLastAppScene[0] = '\0';
+    }
+    pthread_mutex_unlock(&gSBLastAppToneLock);
+}
+
+static SBTextTone sb_last_app_tone_load(const char *scene)
+{
+    if (!scene || !scene[0] || (scene[0] == '?' && scene[1] == '\0')) {
+        return SBTextToneUnknown;
+    }
+    SBTextTone tone = SBTextToneUnknown;
+    pthread_mutex_lock(&gSBLastAppToneLock);
+    if ((gSBLastAppTone == SBTextToneWhite ||
+         gSBLastAppTone == SBTextToneBlack) &&
+        strcmp(gSBLastAppScene, scene) == 0) {
+        tone = (SBTextTone)gSBLastAppTone;
+    }
+    pthread_mutex_unlock(&gSBLastAppToneLock);
+    return tone;
 }
 
 static bool sb_handle_is_effectively_foreground(uint64_t handle)
@@ -587,6 +652,118 @@ static bool sb_read_style_value(uint64_t object,
     return true;
 }
 
+/*
+ * The App scene's native status bar is vended from SBWindowSceneStatusBarManager's
+ * SBStatusBarReusePool. Its SBStatusBarContainer reason is
+ * "<scene view controller class> - <scene identifier>". Resolve 0/4/64/128
+ * styles from that real bar so the system's automatic-bias resolution is
+ * already applied.
+ */
+static uint64_t sb_app_status_bar_for_handle(uint64_t handle,
+                                             SBAdaptiveProbe *probe)
+{
+    if (!r_is_objc_ptr(handle) ||
+        !r_responds_main(handle, "sceneIdentifier")) {
+        return 0;
+    }
+    const uint64_t sceneIdentifier =
+        r_msg2_main_retained(handle, "sceneIdentifier");
+    if (!r_is_objc_ptr(sceneIdentifier)) return 0;
+    char sceneID[96] = {0};
+    const bool haveSceneID =
+        r_read_nsstring(sceneIdentifier, sceneID, sizeof(sceneID));
+    r_release(sceneIdentifier);
+    if (!haveSceneID) return 0;
+
+    const uint64_t manager = sb_status_bar_manager();
+    if (!r_is_objc_ptr(manager)) return 0;
+
+    uint64_t pool = 0;
+    uint64_t ownedPool = 0;
+    if (r_responds_main(manager, "reusePool")) {
+        pool = r_msg2_main_retained(manager, "reusePool");
+        ownedPool = pool;
+    }
+    if (!r_is_objc_ptr(pool)) {
+        pool = r_ivar_value(manager, "_reusePool");
+        ownedPool = 0;
+    }
+    if (!r_is_objc_ptr(pool)) return 0;
+
+    uint64_t bar = 0;
+    const uint64_t statusBars = r_ivar_value(pool, "_statusBars");
+    const uint64_t containers =
+        r_is_objc_ptr(statusBars)
+            ? r_msg2_main_retained(statusBars, "allObjects")
+            : 0;
+    if (r_is_objc_ptr(containers)) {
+        uint64_t containerList[64];
+        const int count =
+            r_array_items_of_class(containers, 0, containerList, 64);
+        probe->nativeBarCount = count;
+        for (int i = 0; i < count; i++) {
+            const uint64_t container = containerList[i];
+            if (!r_responds_main(container, "reason") ||
+                !r_responds_main(container, "statusBar")) {
+                continue;
+            }
+            const uint64_t reason =
+                r_msg2_main(container, "reason", 0, 0, 0, 0);
+            if (!r_is_objc_ptr(reason)) continue;
+            char reasonText[192] = {0};
+            if (!r_read_nsstring(reason, reasonText,
+                                 sizeof(reasonText))) {
+                continue;
+            }
+            if (!strstr(reasonText, sceneID) ||
+                !strstr(reasonText, "DeviceApplicationSceneViewController")) {
+                continue;
+            }
+            bar = r_msg2_main_retained(container, "statusBar");
+            if (r_is_objc_ptr(bar)) break;
+        }
+        r_release(containers);
+    }
+    if (r_is_objc_ptr(ownedPool)) r_release(ownedPool);
+    probe->nativeBar = r_is_objc_ptr(bar) ? 1 : 0;
+    return bar;
+}
+
+static SBTextTone sb_tone_from_foreground_native_bar(uint64_t handle,
+                                                     SBAdaptiveProbe *probe,
+                                                     const char **source)
+{
+    uint64_t bar = sb_app_status_bar_for_handle(handle, probe);
+    if (!r_is_objc_ptr(bar)) {
+        probe->nativeBarSource = "none";
+        return SBTextToneUnknown;
+    }
+
+    SBTextTone tone = SBTextToneUnknown;
+    const char *detailSource = NULL;
+    const uint64_t labelColor = sb_bar_label_color(bar, &detailSource);
+    if (r_is_objc_ptr(labelColor)) {
+        tone = sb_tone_from_color(labelColor);
+        if (tone != SBTextToneUnknown) {
+            probe->nativeBarSource = "label";
+            *source = "statusbar-app-clock-color";
+        }
+    }
+    if (tone == SBTextToneUnknown) {
+        tone = sb_tone_from_status_bar(bar, &detailSource);
+        if (tone != SBTextToneUnknown) {
+            probe->nativeBarSource = "attrs";
+            *source = "statusbar-app-attributes";
+        }
+    }
+    if (tone == SBTextToneUnknown) {
+        probe->nativeBarSource = "unresolved";
+    }
+    (void)detailSource;
+    r_release(bar);
+    return tone;
+}
+
 static void sb_probe_read_bundle_id(uint64_t handle, SBAdaptiveProbe *probe)
 {
     if (!r_is_objc_ptr(handle) || !r_responds_main(handle, "application")) {
@@ -603,6 +780,19 @@ static void sb_probe_read_bundle_id(uint64_t handle, SBAdaptiveProbe *probe)
     r_read_nsstring(identifier, probe->bundle, sizeof(probe->bundle));
 }
 
+static void sb_probe_read_scene_id(uint64_t handle, SBAdaptiveProbe *probe)
+{
+    if (!r_is_objc_ptr(handle) ||
+        !r_responds_main(handle, "sceneIdentifier")) {
+        return;
+    }
+    const uint64_t identifier =
+        r_msg2_main_retained(handle, "sceneIdentifier");
+    if (!r_is_objc_ptr(identifier)) return;
+    r_read_nsstring(identifier, probe->scene, sizeof(probe->scene));
+    r_release(identifier);
+}
+
 static void sb_format_probe(const SBAdaptiveProbe *probe,
                             char *out,
                             size_t outSize)
@@ -610,7 +800,8 @@ static void sb_format_probe(const SBAdaptiveProbe *probe,
     if (!out || outSize == 0) return;
     snprintf(out, outSize,
              " handles=%d fg=%d req=%d reqColor=%d resolved=%lld reqStyle=%lld"
-             " handle=%lld provider=%d providerStyle=%lld bid=%s stage=%s",
+             " handle=%lld provider=%d providerStyle=%lld bid=%s"
+             " bar=%d bars=%d barSrc=%s stage=%s",
              probe->handleCount,
              probe->foregroundCount,
              probe->styleRequest,
@@ -621,6 +812,9 @@ static void sb_format_probe(const SBAdaptiveProbe *probe,
              probe->provider,
              probe->providerStyle,
              probe->bundle,
+             probe->nativeBar,
+             probe->nativeBarCount,
+             probe->nativeBarSource ? probe->nativeBarSource : "none",
              probe->stage ? probe->stage : "?");
 }
 
@@ -643,6 +837,7 @@ static SBTextTone sb_tone_from_foreground_app(const char **source,
     probe->handleCount = handleCount;
     if (handleCount <= 0) {
         probe->stage = "no-foreground-app";
+        sb_last_app_tone_clear();
         r_release(handles);
         return SBTextToneUnknown;
     }
@@ -652,13 +847,25 @@ static SBTextTone sb_tone_from_foreground_app(const char **source,
     for (int i = 0; i < handleCount; i++) {
         if (sb_handle_is_effectively_foreground(handleList[i])) {
             foregroundCount++;
-            if (!r_is_objc_ptr(chosen)) chosen = handleList[i];
+            chosen = handleList[i];
         }
     }
-    if (!r_is_objc_ptr(chosen)) chosen = handleList[0];
     probe->foregroundCount = foregroundCount;
+    if (foregroundCount == 0) {
+        probe->stage = "no-foreground-app";
+        sb_last_app_tone_clear();
+        r_release(handles);
+        return SBTextToneUnknown;
+    }
+    if (foregroundCount > 1) {
+        probe->stage = "ambiguous-foreground-app";
+        sb_last_app_tone_clear();
+        r_release(handles);
+        return SBTextToneUnknown;
+    }
     probe->stage = "app-style-unresolved";
     sb_probe_read_bundle_id(chosen, probe);
+    sb_probe_read_scene_id(chosen, probe);
 
     SBTextTone tone = SBTextToneUnknown;
     uint64_t request = 0;
@@ -680,22 +887,33 @@ static SBTextTone sb_tone_from_foreground_app(const char **source,
                 }
             }
         }
-        if (sb_read_style_value(request, "resolvedStyle",
-                                &probe->resolvedStyle) &&
-            tone == SBTextToneUnknown) {
-            tone = sb_tone_from_style(probe->resolvedStyle);
-            if (tone != SBTextToneUnknown) {
-                *source = "statusbar-app-style";
-            }
-        }
-        if (sb_read_style_value(request, "style",
-                                &probe->requestStyle) &&
-            tone == SBTextToneUnknown) {
+        if (tone == SBTextToneUnknown &&
+            sb_read_style_value(request, "style",
+                                &probe->requestStyle)) {
             tone = sb_tone_from_style(probe->requestStyle);
             if (tone != SBTextToneUnknown) {
                 *source = "statusbar-app-style";
             }
         }
+    }
+
+    // Concrete requested styles map directly. For default, automatic or
+    // inherited styles, consult the App's actual native status bar before a
+    // resolved/mirrored style value can short-circuit the lookup.
+    if (tone == SBTextToneUnknown) {
+        tone = sb_tone_from_foreground_native_bar(chosen, probe, source);
+        if (tone != SBTextToneUnknown) probe->stage = "ok";
+    }
+
+    if (tone == SBTextToneUnknown && r_is_objc_ptr(request) &&
+        sb_read_style_value(request, "resolvedStyle",
+                            &probe->resolvedStyle)) {
+        tone = sb_tone_from_style(probe->resolvedStyle);
+        if (tone != SBTextToneUnknown) {
+            *source = "statusbar-app-style";
+        }
+    }
+    if (r_is_objc_ptr(request)) {
         r_release(request);
     }
 
@@ -725,7 +943,24 @@ static SBTextTone sb_tone_from_foreground_app(const char **source,
         }
     }
 
-    if (tone != SBTextToneUnknown) probe->stage = "ok";
+    if (tone != SBTextToneUnknown) {
+        sb_last_app_tone_store(tone, probe->scene);
+        if (probe->stage &&
+            strcmp(probe->stage, "app-style-unresolved") == 0) {
+            probe->stage = "ok";
+        }
+    } else {
+        const SBTextTone lastTone = sb_last_app_tone_load(probe->scene);
+        if (lastTone != SBTextToneUnknown) {
+            tone = lastTone;
+            *source = "statusbar-app-last-known";
+            probe->stage = "app-last-known";
+        } else {
+            tone = SBTextToneWhite;
+            *source = "statusbar-app-fallback";
+            probe->stage = "app-fallback";
+        }
+    }
     r_release(handles);
     return tone;
 }
@@ -733,6 +968,12 @@ static SBTextTone sb_tone_from_foreground_app(const char **source,
 static _Atomic int gSBLastLoggedTone = 0;
 static _Atomic uintptr_t gSBLastLoggedSource = 0;
 static _Atomic unsigned long gSBPollCount = 0;
+static _Atomic uint64_t gSBColorGeneration = 0;
+
+uint64_t statusbar_text_color_generation(void)
+{
+    return atomic_load_explicit(&gSBColorGeneration, memory_order_relaxed);
+}
 
 static const char *sb_tone_name(SBTextTone tone)
 {
@@ -757,7 +998,7 @@ uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
     const char *source = "manual";
     uint64_t nativeColor = 0;
     SBAdaptiveProbe probe;
-    char probeText[320] = {0};
+    char probeText[448] = {0};
     memset(&probe, 0, sizeof(probe));
     if (mode == StatusBarTextColorWhite) {
         tone = SBTextToneWhite;
@@ -808,6 +1049,8 @@ uint64_t statusbar_text_color_for_mode(StatusBarTextColorMode mode)
                 memory_order_relaxed, memory_order_relaxed)) {
             atomic_store_explicit(&gSBLastLoggedSource, sourceToken,
                                   memory_order_relaxed);
+            atomic_fetch_add_explicit(&gSBColorGeneration, 1,
+                                      memory_order_relaxed);
             log_user("[STATUSBAR] text color %s (mode=%s source=%s)%s\n",
                      sb_tone_name(tone),
                      mode == StatusBarTextColorWhite ? "white" :

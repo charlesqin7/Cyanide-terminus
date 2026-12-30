@@ -20,6 +20,9 @@ typedef enum {
 
 bool nsbar_apply_in_session(NSBarPosition position,
                             StatusBarTextColorMode textColorMode);
+// Recolor the existing label without refreshing its content. The caller must
+// hold the SpringBoard RemoteCall lock.
+bool nsbar_update_text_color_in_session(uint64_t textColor);
 bool nsbar_stop_in_session(void);
 void nsbar_forget_remote_state(void);
 

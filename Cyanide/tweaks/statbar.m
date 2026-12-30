@@ -941,6 +941,16 @@ bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU,
                                    effectiveShowLabels, textColorMode);
 }
 
+bool statbar_update_text_color_in_session(uint64_t textColor)
+{
+    if (!r_is_objc_ptr(textColor) ||
+        !r_is_objc_ptr(gStatBarOverlayLabel)) {
+        return false;
+    }
+    r_msg2_main(gStatBarOverlayLabel, "setTextColor:", textColor, 0, 0, 0);
+    return r_last_main_ok();
+}
+
 bool statbar_apply(bool celsius, bool showNet, bool showCPU, bool showLabels,
                    bool networkOnly, StatusBarTextColorMode textColorMode)
 {

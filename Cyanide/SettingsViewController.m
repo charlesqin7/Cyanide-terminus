@@ -831,6 +831,9 @@ static volatile int g_nsbar_live_running = 0;
 static volatile int g_nsbar_live_stop_requested = 0;
 static volatile int g_nicebarlite_live_running = 0;
 static volatile int g_nicebarlite_live_stop_requested = 0;
+// Shared fast color-only companion to the three status-bar overlay loops.
+static volatile int g_statusbar_color_watch_running = 0;
+static volatile int g_statusbar_color_watch_stop_requested = 0;
 static volatile int g_axonlite_live_running = 0;
 static volatile int g_axonlite_live_stop_requested = 0;
 static volatile int g_gravitylite_background_armed = 0;
@@ -949,6 +952,10 @@ static void settings_request_statbar_stop(void) { g_statbar_live_stop_requested 
 static void settings_request_labels_stop(void) { g_labels_live_stop_requested = 1; }
 static void settings_request_nsbar_stop(void) { g_nsbar_live_stop_requested = 1; }
 static void settings_request_nicebarlite_stop(void) { g_nicebarlite_live_stop_requested = 1; }
+static void settings_request_statusbar_color_watch_stop(void)
+{
+    g_statusbar_color_watch_stop_requested = 1;
+}
 static void settings_request_axonlite_stop(void) { g_axonlite_live_stop_requested = 1; }
 static void settings_request_themer_stop(void) { g_themer_live_stop_requested = 1; }
 static void settings_request_gravitylite_stop(void)
@@ -1426,6 +1433,9 @@ static const NSUInteger kNSBarLiveMaxTicks = 43200;
 static const useconds_t kNiceBarLiteLiveIntervalUS = 1000000;
 static const useconds_t kNiceBarLiteLiveBackgroundIntervalUS = 1500000;
 static const NSUInteger kNiceBarLiteLiveMaxTicks = 43200;
+// A color-only probe at 500ms; the overlay content loops keep their own
+// 1s/1.5s/configured refresh intervals.
+static const useconds_t kStatusBarColorWatchIntervalUS = 500000;
 static const NSTimeInterval kNiceBarLiteWeatherRefreshInterval = 15.0 * 60.0;
 static const useconds_t kLiveWPLiveIntervalUS = 2000000;
 static const useconds_t kLiveWPLiveBackgroundIntervalUS = 3000000;
@@ -2879,6 +2889,7 @@ static void settings_request_all_live_loops_stop(const char *reason)
     settings_each_springboard_cleanup_entry(^(const SettingsSpringBoardTweakCleanupEntry *entry) {
         if (entry->requestStop) entry->requestStop();
     });
+    settings_request_statusbar_color_watch_stop();
     if (reason) {
         printf("[SETTINGS] requested all live RemoteCall loops stop: %s\n", reason);
     }
@@ -4469,10 +4480,10 @@ static NSString *settings_nsbar_position_name(NSInteger position)
 static NSString *settings_statusbar_text_color_name(NSInteger mode)
 {
     switch ((StatusBarTextColorMode)mode) {
-        case StatusBarTextColorWhite: return @"White";
-        case StatusBarTextColorBlack: return @"Black";
+        case StatusBarTextColorWhite: return CyanideLocalized(@"White");
+        case StatusBarTextColorBlack: return CyanideLocalized(@"Black");
         case StatusBarTextColorAuto:
-        default: return @"Auto (Match Status Bar)";
+        default: return CyanideLocalized(@"Auto (Match Status Bar)");
     }
 }
 
@@ -4480,7 +4491,7 @@ static NSString *settings_statusbar_text_color_subtitle(void)
 {
     NSInteger mode = [NSUserDefaults.standardUserDefaults
         integerForKey:kSettingsStatusBarTextColorMode];
-    return [NSString stringWithFormat:@"%@ · Shared by StatBar, NSBar and NiceBar Lite",
+    return [NSString stringWithFormat:CyanideLocalized(@"%@ · Shared by StatBar, NSBar and NiceBar Lite"),
             settings_statusbar_text_color_name(mode)];
 }
 
@@ -6317,6 +6328,108 @@ static void settings_run_nano_seed_action(void)
     });
 }
 
+static void settings_start_statusbar_color_watch_loop(void)
+{
+    if (!g_springboard_rc_ready || settings_cleanup_in_progress()) return;
+
+    NSUserDefaults *current = [NSUserDefaults standardUserDefaults];
+    if (![current boolForKey:kSettingsStatBarEnabled] &&
+        ![current boolForKey:kSettingsNSBarEnabled] &&
+        ![current boolForKey:kSettingsNiceBarLiteEnabled]) {
+        return;
+    }
+    if (__sync_lock_test_and_set(&g_statusbar_color_watch_running, 1)) {
+        return;
+    }
+    g_statusbar_color_watch_stop_requested = 0;
+
+    printf("[SETTINGS] Status bar color watch started interval=%uus\n",
+           kStatusBarColorWatchIntervalUS);
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        uint64_t lastGeneration = statusbar_text_color_generation();
+        uint64_t nextTickUS = settings_now_us();
+        @try {
+            while (!settings_cleanup_in_progress() &&
+                   !g_statusbar_color_watch_stop_requested &&
+                   g_springboard_rc_ready) {
+                NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+                const BOOL anyEnabled =
+                    [d boolForKey:kSettingsStatBarEnabled] ||
+                    [d boolForKey:kSettingsNSBarEnabled] ||
+                    [d boolForKey:kSettingsNiceBarLiteEnabled];
+                if (!anyEnabled) break;
+                if (!g_statbar_live_running &&
+                    !g_nsbar_live_running &&
+                    !g_nicebarlite_live_running) {
+                    break;
+                }
+
+                if (!settings_statbar_screen_awake()) {
+                    settings_live_loop_sleep_interruptible(
+                        0, kStatusBarColorWatchIntervalUS,
+                        &g_statusbar_color_watch_stop_requested);
+                    nextTickUS = settings_now_us();
+                    continue;
+                }
+
+                const NSInteger colorMode =
+                    [d integerForKey:kSettingsStatusBarTextColorMode];
+                if (colorMode != StatusBarTextColorAuto) {
+                    settings_live_loop_sleep_interruptible(
+                        0, kStatusBarColorWatchIntervalUS,
+                        &g_statusbar_color_watch_stop_requested);
+                    nextTickUS = settings_now_us();
+                    continue;
+                }
+
+                uint64_t generation = lastGeneration;
+                @synchronized (settings_rc_lock()) {
+                    if (!g_statusbar_color_watch_stop_requested &&
+                        !settings_cleanup_in_progress() &&
+                        g_springboard_rc_ready) {
+                        const uint32_t oldSettleUS = r_settle_us(0);
+                        const uint64_t color =
+                            statusbar_text_color_for_mode(StatusBarTextColorAuto);
+                        generation = statusbar_text_color_generation();
+                        if (generation != lastGeneration &&
+                            r_is_objc_ptr(color)) {
+                            bool applied = false;
+                            if ([d boolForKey:kSettingsStatBarEnabled]) {
+                                applied |= statbar_update_text_color_in_session(color);
+                            }
+                            if ([d boolForKey:kSettingsNSBarEnabled]) {
+                                applied |= nsbar_update_text_color_in_session(color);
+                            }
+                            if ([d boolForKey:kSettingsNiceBarLiteEnabled]) {
+                                applied |= nicebarlite_update_text_color_in_session(color);
+                            }
+                            if (applied) {
+                                printf("[SETTINGS] Status bar color watch applied gen=%llu\n",
+                                       (unsigned long long)generation);
+                            }
+                        }
+                        r_settle_us(oldSettleUS);
+                    }
+                }
+                lastGeneration = generation;
+
+                if (g_statusbar_color_watch_stop_requested) break;
+                const uint64_t nowUS = settings_now_us();
+                nextTickUS += kStatusBarColorWatchIntervalUS;
+                if (nextTickUS == 0 || nextTickUS <= nowUS) {
+                    nextTickUS = nowUS + kStatusBarColorWatchIntervalUS;
+                }
+                settings_live_loop_sleep_interruptible(
+                    nextTickUS, kStatusBarColorWatchIntervalUS,
+                    &g_statusbar_color_watch_stop_requested);
+            }
+        } @finally {
+            printf("[SETTINGS] Status bar color watch exited\n");
+            __sync_lock_release(&g_statusbar_color_watch_running);
+        }
+    });
+}
+
 static void settings_start_statbar_live_loop(void)
 {
     if (ios27_unavailable_key(kSettingsStatBarEnabled)) return;
@@ -6358,6 +6471,7 @@ static void settings_start_statbar_live_loop(void)
                    !settings_cleanup_in_progress() &&
                    !g_statbar_live_stop_requested &&
                    tick < kStatBarLiveMaxTicks) {
+                settings_start_statusbar_color_watch_loop();
                 useconds_t intervalUS = settings_statbar_live_interval_us();
                 if (!settings_statbar_screen_awake()) {
                     if (!pausedForSleep) {
@@ -6652,6 +6766,7 @@ static void settings_start_nsbar_live_loop(void)
                    !settings_cleanup_in_progress() &&
                    !g_nsbar_live_stop_requested &&
                    tick < kNSBarLiveMaxTicks) {
+                settings_start_statusbar_color_watch_loop();
                 useconds_t intervalUS = settings_live_interval(kNSBarLiveIntervalUS,
                                                                kNSBarLiveBackgroundIntervalUS);
                 if (!settings_statbar_screen_awake()) {
@@ -6753,6 +6868,7 @@ static void settings_start_nicebarlite_live_loop(void)
                    !settings_cleanup_in_progress() &&
                    !g_nicebarlite_live_stop_requested &&
                    tick < kNiceBarLiteLiveMaxTicks) {
+                settings_start_statusbar_color_watch_loop();
                 useconds_t intervalUS = settings_live_interval(kNiceBarLiteLiveIntervalUS,
                                                                kNiceBarLiteLiveBackgroundIntervalUS);
                 if (!settings_statbar_screen_awake()) {

@@ -7312,6 +7312,14 @@ Set the names in the tweak's settings. The first run finds your carriers, or typ
 		<string>状态栏文字颜色</string>
 		<key>Auto follows the native status bar. White and Black override it for StatBar, NSBar and NiceBar Lite.</key>
 		<string>自动跟随原生状态栏。白色和黑色会覆盖 StatBar、NSBar 和 NiceBar Lite 的文字颜色。</string>
+		<key>White</key>
+		<string>白色</string>
+		<key>Black</key>
+		<string>黑色</string>
+		<key>Auto (Match Status Bar)</key>
+		<string>自动（匹配状态栏）</string>
+		<key>%@ · Shared by StatBar, NSBar and NiceBar Lite</key>
+		<string>%@ · 由 StatBar、NSBar 和 NiceBar Lite 共用</string>
 	</dict>
 </dict>
 </plist>

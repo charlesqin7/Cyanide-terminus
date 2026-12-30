@@ -753,6 +753,16 @@ bool nsbar_apply_in_session(NSBarPosition position,
     return ok;
 }
 
+bool nsbar_update_text_color_in_session(uint64_t textColor)
+{
+    if (!r_is_objc_ptr(textColor) ||
+        !r_is_objc_ptr(gNSBarOverlayLabel)) {
+        return false;
+    }
+    r_msg2_main(gNSBarOverlayLabel, "setTextColor:", textColor, 0, 0, 0);
+    return r_last_main_ok();
+}
+
 bool nsbar_stop_in_session(void)
 {
     uint32_t oldSettleUS = r_settle_us(0);

@@ -68,6 +68,9 @@ typedef struct {
 } NiceBarLiteConfig;
 
 bool nicebarlite_apply_in_session(NiceBarLiteConfig config);
+// Recolor already-created slot labels without refreshing their content.
+// The caller must hold the SpringBoard RemoteCall lock.
+bool nicebarlite_update_text_color_in_session(uint64_t textColor);
 bool nicebarlite_stop_in_session(void);
 void nicebarlite_forget_remote_state(void);
 
