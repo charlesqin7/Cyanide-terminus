@@ -11343,11 +11343,11 @@ static BOOL RCDuoGeneralReleaseHold(
                 ok = RC_RELEASE_MSG(queue, "addOperation:", 1, operation, NULL);
         }
         const BOOL probing = operation && queue;
-        BOOL served = NO;
+        BOOL served = NO, returnedEarly = NO;
         double ran = 0;
         int tries = 0;
-        int early = 0;
-        while (ok && !served && tries < RCDuoHoldReleaseTries) {
+        while (ok && !served && !returnedEarly &&
+               tries < RCDuoHoldReleaseTries) {
             const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             ok = RCDuoRemotePhasePause(signer, targetThread,
                 targetOriginalOptions, exceptionPort, pending, pendingActive,
@@ -11359,11 +11359,8 @@ static BOOL RCDuoGeneralReleaseHold(
             ran += part;
             tries++;
             /* A run loop that returned at once served nothing. */
-            if (!ok) break;
-            if (part < RCDuoHoldReleaseSeconds / 2.0) {
-                early++;
-                continue;
-            }
+            returnedEarly = part < RCDuoHoldReleaseSeconds / 2.0;
+            if (!ok || returnedEarly) break;
             served = YES;
             if (probing) {
                 uint64_t finished = 0;
@@ -11383,9 +11380,8 @@ static BOOL RCDuoGeneralReleaseHold(
         release->usable = served || returnedEarly;
         release->retryAt = served ? 0 : RCDuoHeldSeconds() + 1.0;
         RCLog(logger,
-              @"RC DUO GENERAL_RELEASE held_s=%.1f ran_s=%.1f tries=%d "
-               "early=%d probe=%d served=%d usable=%d",
-              held, ran, tries, early, probing, served, release->usable);
+              @"RC DUO GENERAL_RELEASE held_s=%.1f ran_s=%.1f tries=%d probe=%d served=%d",
+              held, ran, tries, probing, served);
         /* Not served: the time held keeps counting towards the limit. */
         if (served) gRCDuoHeldSinceNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     }

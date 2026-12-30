@@ -41,11 +41,16 @@ assert "__asm__ volatile(\"yield\")" not in probe
 assert "RCDuoCoopWaitSlice();" in probe
 
 release = body(DUO, "static BOOL RCDuoGeneralReleaseHold(")
+assert "BOOL served = NO, returnedEarly = NO;" in release
+assert "while (ok && !served && !returnedEarly &&" in release
+assert "returnedEarly = part < RCDuoHoldReleaseSeconds / 2.0;" in release
+assert "if (!ok || returnedEarly) break;" in release
 assert "onlyEarlyReturns" not in release
-assert "returnedEarly" in release
+assert "int early = 0;" not in release
+assert "early=%d" not in release
 assert "release->usable = served || returnedEarly;" in release
 assert "release->retryAt = served ? 0 : RCDuoHeldSeconds() + 1.0;" in release
-assert "early=%d" in release and "usable=%d" in release
+assert "held_s=%.1f ran_s=%.1f tries=%d probe=%d served=%d" in release
 
 active = body(SETTINGS, "static BOOL settings_background_live_tweaks_active(void)")
 assert "g_springboard_rc_ready" in active
