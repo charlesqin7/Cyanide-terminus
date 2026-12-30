@@ -4,9 +4,9 @@
 The previous background kill was runningboardd's 80%/60 s CPU limit:
 RCDuoCooperativePACThread busy-spun at 100% while idle. With the socket
 carrier still installed, that SIGKILL became the sbflush panic. The signer
-must sleep between requests, the release hold must not be poisoned by an
-early-returned UIKit run-loop slice, and Settings must keep a live loop and
-its carrier alive while covered by the background CPU safety guard.
+must sleep between requests, an early-returned UIKit run-loop slice must be
+retried within the hold limit, and Settings must keep a live loop and its
+carrier alive while covered by the background CPU safety guard.
 """
 from pathlib import Path
 
@@ -33,16 +33,18 @@ assert 'svc #0x80' in wait
 
 signer = body(DUO, "static void *RCDuoCooperativePACThread(void *rawContext)")
 assert "__asm__ volatile(\"yield\")" not in signer
-assert signer.count("RCDuoCoopWaitSlice();") == 2
+assert "RCDuoCoopWaitSlice();" not in signer
+assert signer.count("RCDuoCoopSleep(RCDuoCoopIdleMs);") == 2
 
 probe = body(DUO, "static void *RCDuoRunningPACProbeThread(void *rawContext)")
 assert "__asm__ volatile(\"yield\")" not in probe
 assert "RCDuoCoopWaitSlice();" in probe
 
 release = body(DUO, "static BOOL RCDuoGeneralReleaseHold(")
-assert "returnedEarly" not in release
-assert "onlyEarlyReturns" in release
-assert "release->usable = served || onlyEarlyReturns;" in release
+assert "onlyEarlyReturns" not in release
+assert "returnedEarly" in release
+assert "release->usable = served || returnedEarly;" in release
+assert "release->retryAt = served ? 0 : RCDuoHeldSeconds() + 1.0;" in release
 assert "early=%d" in release and "usable=%d" in release
 
 active = body(SETTINGS, "static BOOL settings_background_live_tweaks_active(void)")
